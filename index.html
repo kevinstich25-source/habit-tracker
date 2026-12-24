@@ -353,6 +353,12 @@ textarea.input { height: 132px; padding: 14px 16px; line-height: 24px; resize: n
 select.input { appearance: none; -webkit-appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(135deg, var(--ink-2) 50%, transparent 50%); background-position: calc(100% - 21px) 23px, calc(100% - 15px) 23px; background-size: 6px 6px; background-repeat: no-repeat; padding-right: 40px; text-overflow: ellipsis; }
 .toggle { min-height: 44px; display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 500; text-align: left; }
 
+/* Garmin: Zuordnung je Gewohnheit, Name links, Auswahl rechts */
+.garmin-links > div { gap: 12px; }
+.garmin-links label { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.garmin-links select.input { flex: 0 0 auto; width: auto; max-width: 58%; min-height: 44px; padding-top: 8px; padding-bottom: 8px; }
+h3.label { margin-top: 8px; }
+
 /* Bereich Training und Wissen. Farben, Abstände und Grundbausteine kommen aus styles.css. */
 
 /* Kleine Abwandlungen vorhandener Bausteine */
@@ -528,7 +534,7 @@ a { color: var(--accent); }
 .u-nowrap { white-space: nowrap !important; }
 
 </style>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com https://personal.connectapi.garmin.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" id="theme-color" content="#0E1012">

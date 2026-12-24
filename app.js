@@ -197,7 +197,8 @@
   }
   function setEntry(state, id, day, value, now = Date.now()) {
     const mine = { ...entriesOf(state, id) };
-    if (value > 0) mine[day] = { ...mine[day], v: value, t: now };
+    const { g, ...kept } = mine[day] ?? {};
+    if (value > 0) mine[day] = { ...kept, v: value, t: now };
     else delete mine[day];
     return { ...state, entries: { ...state.entries, [id]: mine } };
   }
@@ -688,8 +689,8 @@
     return false;
   }
   var validSprint = (s) => isObject(s) && isId(s.id) && isDay(s.start) && isCount(s.days, 1, 365) && optional(s.target, (t) => isNum(t) && t > 0) && optional(s.schedule, validSchedule) && optional(s.endedAt, isDay);
-  var validHabit = (h) => isObject(h) && isId(h.id) && isText(h.name, 200) && h.name.trim() !== "" && ["check", "amount"].includes(h.type) && validSchedule(h.schedule) && isDay(h.createdAt) && isNum(h.target) && h.target > 0 && optional(h.unit, (u) => isText(u, 100)) && optional(h.choice, (c) => isObject(c) && isText(c.label, 40) && texts(c.options, 40) && c.options.length >= 1 && c.options.length <= 30);
-  var validEntry = (e) => isObject(e) && isNum(e.v) && optional(e.t, isNum) && optional(e.n, (n) => isText(n, 2e3)) && optional(e.c, (c) => isText(c, 40));
+  var validHabit = (h) => isObject(h) && isId(h.id) && isText(h.name, 200) && h.name.trim() !== "" && ["check", "amount"].includes(h.type) && validSchedule(h.schedule) && isDay(h.createdAt) && isNum(h.target) && h.target > 0 && optional(h.unit, (u) => isText(u, 100)) && optional(h.choice, (c) => isObject(c) && isText(c.label, 40) && texts(c.options, 40) && c.options.length >= 1 && c.options.length <= 30) && optional(h.garmin, (g) => ["cardio", "steps", "strength"].includes(g));
+  var validEntry = (e) => isObject(e) && isNum(e.v) && optional(e.t, isNum) && optional(e.n, (n) => isText(n, 2e3)) && optional(e.c, (c) => isText(c, 40)) && optional(e.g, (g) => g === 1);
   var validExercise = (e) => isObject(e) && isId(e.id) && isText(e.name, 100) && e.name.trim() !== "" && Array.isArray(e.tags) && e.tags.every((t) => TAGS.includes(t)) && optional(e.how, (l) => texts(l, 500)) && optional(e.tips, (l) => texts(l, 500));
   var validPlan = (p) => isObject(p) && isId(p.id) && isText(p.name, 100) && optional(p.habitId, (h) => isText(h, 100)) && optional(p.video, (v) => v === "" || /^[\w-]{11}$/.test(v)) && Array.isArray(p.items) && p.items.every((i) => isObject(i) && optional(i.id, isId) && isId(i.exerciseId) && isCount(i.sets, 1, 10));
   var validSet = (s) => isObject(s) && isId(s.ex) && isCount(s.n, 1, 10) && isCount(s.g, 0, 1e3) && optional(s.w, isNum) && optional(s.r, isNum) && optional(s.note, (n) => isText(n, 500));
@@ -1248,6 +1249,117 @@
   }
   var exportFilename = (day) => `habit-tracker-sicherung-${day}.csv`;
 
+  // src/core/garmin.js
+  var GARMIN_SOURCES = {
+    cardio: "Ausdauer",
+    steps: "Schritte",
+    strength: "Krafttraining"
+  };
+  function sourcesFor(habit) {
+    return habit.type === "amount" ? ["cardio", "steps", "strength"] : ["cardio", "strength"];
+  }
+  var FALLBACK_KIND = "Cardio allgemein";
+  var KINDS = [
+    [/strength|weight/, "kraft"],
+    [/yoga|pilates|breath|meditat|stretch|flexib|mobility/, null],
+    [/ellipt/, "Crosstrainer"],
+    [/row/, "Rudern"],
+    [/cycl|bik|ride|spin/, "Radfahren"],
+    [/treadmill.*walk|indoor_walk|walk.*treadmill/, "Laufband gehen"],
+    [/run|walk|hik|treadmill|stair|step|cardio|hiit|swim|ski|skat|paddl|rope|box|climb|fitness_equipment|soccer|tennis|basketball/, FALLBACK_KIND]
+  ];
+  function activityKind(typeKey) {
+    const key = String(typeKey ?? "").toLowerCase();
+    if (!key) return null;
+    for (const [pattern, kind] of KINDS) if (pattern.test(key)) return kind;
+    return null;
+  }
+  var isDay2 = (text) => /^\d{4}-\d{2}-\d{2}$/.test(text);
+  function summarizeActivities(activities) {
+    const days = {};
+    for (const a of Array.isArray(activities) ? activities : []) {
+      const day = String(a?.startTimeLocal ?? "").slice(0, 10);
+      const seconds = Number(a?.duration);
+      const kind = activityKind(a?.activityType?.typeKey);
+      if (!isDay2(day) || !kind || !(seconds > 0)) continue;
+      const d = days[day] ?? (days[day] = { cardio: 0, strength: 0, kinds: {} });
+      if (kind === "kraft") d.strength += seconds;
+      else {
+        d.cardio += seconds;
+        d.kinds[kind] = (d.kinds[kind] ?? 0) + seconds;
+      }
+    }
+    const out = {};
+    for (const [day, d] of Object.entries(days)) {
+      const kind = Object.entries(d.kinds).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+      out[day] = { cardioMinutes: Math.round(d.cardio / 60), strengthMinutes: Math.round(d.strength / 60), kind };
+    }
+    return out;
+  }
+  function stepsByDay(steps) {
+    const out = {};
+    for (const s of Array.isArray(steps) ? steps : []) {
+      const day = String(s?.calendarDate ?? "");
+      const total = Number(s?.totalSteps);
+      if (isDay2(day) && total > 0) out[day] = Math.round(total);
+    }
+    return out;
+  }
+  function choiceFor(habit, kind) {
+    const options = habit.choice?.options;
+    if (!options || !kind) return "";
+    const find = (text) => options.find((o) => o.toLowerCase() === text.toLowerCase());
+    return find(kind) ?? find(FALLBACK_KIND) ?? "";
+  }
+  function suggestSource(habit) {
+    const name = habit.name.toLowerCase();
+    if (/schritt|steps/.test(name) && habit.type === "amount") return "steps";
+    if (/kraft|strength/.test(name)) return "strength";
+    if (/ausdauer|cardio/.test(name)) return "cardio";
+    return "";
+  }
+  function setGarminSource(state, id, source, now = Date.now()) {
+    const habit = state.habits.find((h) => h.id === id);
+    if (!habit) return state;
+    const next = sourcesFor(habit).includes(source) ? source : "";
+    if ((habit.garmin ?? "") === next) return state;
+    const { garmin: garmin2, ...rest } = habit;
+    const changed = next ? { ...rest, garmin: next, updatedAt: now } : { ...rest, updatedAt: now };
+    return { ...state, habits: state.habits.map((h) => h.id === id ? changed : h) };
+  }
+  function valueFor(habit, source, day, cardio, steps) {
+    const amount = habit.type === "amount";
+    if (source === "steps") return amount && steps[day] ? { v: steps[day] } : null;
+    const minutes = source === "cardio" ? cardio[day]?.cardioMinutes : cardio[day]?.strengthMinutes;
+    if (!(minutes >= 1)) return null;
+    const c = source === "cardio" ? choiceFor(habit, cardio[day].kind) : "";
+    return { v: amount ? minutes : 1, ...c ? { c } : {} };
+  }
+  function importGarmin(state, { activities, steps }, now = Date.now()) {
+    const cardio = summarizeActivities(activities);
+    const stepDays = stepsByDay(steps);
+    const days = [.../* @__PURE__ */ new Set([...Object.keys(cardio), ...Object.keys(stepDays)])].sort();
+    let entries = state.entries;
+    let written = 0;
+    for (const habit of state.habits) {
+      if (!habit.garmin || habit.paused) continue;
+      const mine = { ...entries[habit.id] };
+      let changed = false;
+      for (const day of days) {
+        if (day < habit.createdAt) continue;
+        const found = valueFor(habit, habit.garmin, day, cardio, stepDays);
+        const old = mine[day];
+        if (!found || old && !old.g) continue;
+        if (old && old.v === found.v && (old.c ?? "") === (found.c ?? old.c ?? "")) continue;
+        mine[day] = { ...old, ...found, t: now, g: 1 };
+        changed = true;
+        written += 1;
+      }
+      if (changed) entries = { ...entries, [habit.id]: mine };
+    }
+    return { state: entries === state.entries ? state : { ...state, entries }, written };
+  }
+
   // src/core/stats.js
   function countDue(habit, entries, days, today2) {
     const start = firstDay(habit, entries);
@@ -1426,6 +1538,48 @@
     return parts.join(" · ");
   }
 
+  // src/ui/garmin-view.js
+  var number2 = (n) => n.toLocaleString("de-DE");
+  function previewBlock(preview) {
+    if (!preview) return "";
+    const rows = preview.activities.map((a) => {
+      const counts = a.kind === "kraft" ? "zählt als Krafttraining" : a.kind ? `zählt als ${esc(a.kind)}` : "wird nicht gezählt";
+      return `<div><p>${esc(a.name)}<br><span class="hint">${shortDate(a.day)} · ${a.minutes} Min. · ${counts}</span></p></div>`;
+    }).join("");
+    const steps = preview.steps === null ? "noch keine" : number2(preview.steps);
+    return `<div class="card lines"><div><p>Schritte heute</p><p class="hint u-right">${steps}</p></div>${rows || '<div><p class="hint">In den letzten zwei Wochen keine Aktivitäten.</p></div>'}</div>`;
+  }
+  function sourcesBlock(app2) {
+    const habits = app2.data.habits.filter((h) => !h.paused);
+    if (!habits.length) return "";
+    const rows = habits.map((h) => `<div><label for="gs-${h.id}">${esc(h.name)}</label>
+<select class="input" id="gs-${h.id}" data-change="garmin-source" data-id="${h.id}"><option value="">Nichts</option>${sourcesFor(h).map((s) => `<option value="${s}"${h.garmin === s ? " selected" : ""}>${GARMIN_SOURCES[s]}</option>`).join("")}</select></div>`).join("");
+    return `<h3 class="label">Was wird übernommen?</h3><div class="card lines garmin-links">${rows}</div>
+<p class="hint u-inset">Was du von Hand einträgst, überschreibt der Abgleich nicht.</p>`;
+  }
+  function garminBlock(app2) {
+    const g = app2.garmin;
+    if (!g?.available) return "";
+    const error = g.error ? `<p class="error" role="alert">${esc(g.error)}</p>` : "";
+    if (!g.connected) {
+      return `<div class="stack"><h2 class="label">Garmin</h2>
+<div class="field"><label for="garmin-key">Persönlicher API-Schlüssel</label>
+<input class="input" id="garmin-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="4000"></div>
+${error}
+<button class="secondary" data-action="garmin-connect"${g.busy ? " disabled" : ""}>${g.busy ? "Verbinde …" : "Verbinden und testen"}</button>
+<p class="hint u-inset">Den Schlüssel erzeugst du in Garmin Connect im Browser. Er bleibt auf diesem Gerät und steht nicht in der Datensicherung. Die App liest damit nur, sie ändert bei Garmin nichts.</p></div>`;
+    }
+    const when = g.last ? new Date(g.last).toLocaleString("de-DE", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "noch nie";
+    return `<div class="stack"><h2 class="label">Garmin</h2>
+<div class="card lines"><div><p class="u-nowrap">Verbunden</p><p class="hint u-right">Zuletzt abgeglichen: ${when}</p></div></div>
+${error}
+<button class="secondary" data-action="garmin-sync"${g.busy ? " disabled" : ""}>${g.busy ? "Gleiche ab …" : "Jetzt abgleichen"}</button>
+<p class="hint u-inset">Holt Aktivitäten und Schritte der letzten zwei Wochen. Das passiert auch von selbst, wenn du die App öffnest.</p>
+${sourcesBlock(app2)}
+${g.preview ? `<h3 class="label">Zuletzt von der Uhr</h3>${previewBlock(g.preview)}` : ""}
+<button class="textbtn danger" data-action="garmin-remove">Schlüssel von diesem Gerät entfernen</button></div>`;
+  }
+
   // src/ui/einstellungen.js
   function einstellungen(app2) {
     const theme = app2.data.settings.theme;
@@ -1465,6 +1619,7 @@ ${app2.canShare ? `<button class="secondary" data-action="share">Sicherung teile
 <p class="hint u-inset">Öffnet das Teilen-Menü deines Geräts, zum Beispiel für E-Mail, Drive oder Claude. Die Datei enthält alle deine Daten.</p>` : ""}
 <label class="secondary filebtn"><input class="sr" type="file" accept=".csv,text/csv,text/plain" data-change="restore-file">Aus Sicherung wiederherstellen</label>
 <p class="hint u-inset">Wähle eine Datei, die diese App exportiert hat. Vor dem Ersetzen siehst du, was darin steht.</p></div>
+${garminBlock(app2)}
 ${updateBlock}
 </div></div>`;
   }
@@ -2211,6 +2366,169 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
 <p class="hint u-inset">Für ein neues Gerät: Wähle eine Datei, die du in dieser App exportiert hast.</p></div>
 <p class="hint u-inset">Deine Daten bleiben auf diesem Gerät.</p>
 </div></div></main></div>`;
+  }
+
+  // src/ui/garmin-api.js
+  var GARMIN_BASE = "https://personal.connectapi.garmin.com";
+  var TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token";
+  var REFRESH_EARLY_MS = 36e5;
+  var GarminError = class extends Error {
+    constructor(kind, status = 0) {
+      super(`Garmin: ${kind}`);
+      this.kind = kind;
+      this.status = status;
+    }
+  };
+  async function call(fetcher, path, options) {
+    let response;
+    try {
+      response = await fetcher(GARMIN_BASE + path, { ...options, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" });
+    } catch {
+      throw new GarminError("blocked");
+    }
+    if (response.status === 401 || response.status === 403) throw new GarminError("key", response.status);
+    if (response.status === 429) throw new GarminError("limit", 429);
+    if (!response.ok) throw new GarminError("server", response.status);
+    return response;
+  }
+  function expiry(token, now) {
+    try {
+      const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+      if (payload.exp > 0) return payload.exp * 1e3;
+    } catch {
+    }
+    return now + 20 * 36e5;
+  }
+  async function requestToken(key, fetcher = fetch, now = Date.now()) {
+    const response = await call(fetcher, TOKEN_PATH, { method: "POST", headers: { Accept: "*/*", Authorization: `ApiKey ${key}` } });
+    const token = (await response.text()).trim();
+    if (!token) throw new GarminError("server", response.status);
+    return { token, exp: expiry(token, now) };
+  }
+  var tokenFresh = (cached, now = Date.now()) => Boolean(cached?.token) && cached.exp - now > REFRESH_EARLY_MS;
+  async function read(path, token, fetcher) {
+    const response = await call(fetcher, path, { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } });
+    try {
+      return await response.json();
+    } catch {
+      throw new GarminError("server", response.status);
+    }
+  }
+  async function fetchRange(token, start, end, fetcher = fetch) {
+    const query = new URLSearchParams({ start: "0", limit: "100", startDate: start, endDate: end });
+    const [activities, steps] = await Promise.all([
+      read(`/activitylist-service/activities/search/activities?${query}`, token, fetcher),
+      read(`/usersummary-service/stats/steps/daily/${start}/${end}`, token, fetcher)
+    ]);
+    return { activities: Array.isArray(activities) ? activities : [], steps: Array.isArray(steps) ? steps : [] };
+  }
+
+  // src/ui/garmin-actions.js
+  var STORE_KEY = "habit-tracker.garmin";
+  var AUTO_EVERY_MS = 30 * 6e4;
+  var DAYS_BACK = 13;
+  var MESSAGES = {
+    blocked: "Garmin ist von hier nicht erreichbar. Entweder fehlt die Verbindung zum Netz, oder Garmin lässt Abfragen aus dem Browser nicht zu.",
+    key: "Garmin hat den Schlüssel abgelehnt. Prüfe, ob er vollständig ist und noch gilt.",
+    limit: "Zu viele Abfragen bei Garmin. Versuch es in ein paar Minuten noch einmal.",
+    server: "Garmin hat unerwartet geantwortet. Versuch es später noch einmal."
+  };
+  function readSaved(storage) {
+    try {
+      const saved = JSON.parse(storage?.getItem(STORE_KEY) ?? "null");
+      return saved && typeof saved.key === "string" && saved.key ? saved : null;
+    } catch {
+      return null;
+    }
+  }
+  function createGarminController({ app: app2, apply: apply2, render: render2, showSnack: showSnack2, storage, available }) {
+    let saved = available ? readSaved(storage) : null;
+    const status = { available, connected: Boolean(saved), busy: false, error: "", last: saved?.last ?? 0, preview: null, written: null };
+    app2.garmin = status;
+    function persist() {
+      try {
+        if (saved) storage.setItem(STORE_KEY, JSON.stringify(saved));
+        else storage.removeItem(STORE_KEY);
+      } catch {
+      }
+    }
+    function preview(data2) {
+      const activities = data2.activities.filter((a) => a?.startTimeLocal).sort((a, b) => String(b.startTimeLocal).localeCompare(String(a.startTimeLocal))).slice(0, 5).map((a) => ({
+        day: String(a.startTimeLocal).slice(0, 10),
+        name: String(a.activityName ?? a.activityType?.typeKey ?? "Aktivität").slice(0, 60),
+        type: String(a.activityType?.typeKey ?? "").slice(0, 40),
+        minutes: Math.round(Number(a.duration) / 60) || 0,
+        kind: activityKind(a.activityType?.typeKey)
+      }));
+      const today2 = data2.steps.find((s) => s?.calendarDate === app2.today);
+      return { activities, steps: Number(today2?.totalSteps) > 0 ? Math.round(today2.totalSteps) : null };
+    }
+    async function sync2(key, quiet = false) {
+      if (status.busy) return;
+      const first = Boolean(key);
+      const useKey = key ?? saved?.key;
+      if (!useKey) return;
+      Object.assign(status, { busy: true, error: "" });
+      render2();
+      try {
+        const fresh = saved?.key === useKey && tokenFresh(saved) ? saved : await requestToken(useKey);
+        saved = { key: useKey, token: fresh.token, exp: fresh.exp, last: saved?.last ?? 0 };
+        const data2 = await fetchRange(saved.token, addDays(app2.today, -DAYS_BACK), app2.today);
+        saved.last = Date.now();
+        persist();
+        Object.assign(status, { connected: true, last: saved.last, preview: preview(data2) });
+        if (first && !app2.data.habits.some((h) => h.garmin)) {
+          apply2((state) => state.habits.reduce((s, h) => suggestSource(h) ? setGarminSource(s, h.id, suggestSource(h)) : s, state));
+        }
+        let written = 0;
+        apply2((state) => {
+          const result = importGarmin(state, data2);
+          written = result.written;
+          return result.state;
+        });
+        status.written = written;
+        if (!quiet) showSnack2(written ? `Garmin abgeglichen · ${written} ${written === 1 ? "Tag" : "Tage"} eingetragen` : "Garmin abgeglichen · nichts Neues");
+      } catch (error) {
+        status.error = MESSAGES[error?.kind] ?? MESSAGES.server;
+        if (saved && error?.kind === "key") {
+          saved = { ...saved, token: "", exp: 0 };
+          persist();
+        }
+      } finally {
+        status.busy = false;
+        render2();
+      }
+    }
+    const actions2 = {
+      "garmin-connect": () => {
+        const key = document.getElementById("garmin-key")?.value.trim() ?? "";
+        if (key.length < 8) {
+          status.error = "Trag den Schlüssel aus Garmin Connect ein.";
+          render2();
+          return;
+        }
+        sync2(key);
+      },
+      "garmin-sync": () => sync2(),
+      "garmin-remove": () => {
+        saved = null;
+        persist();
+        Object.assign(status, { connected: false, error: "", last: 0, preview: null, written: null });
+        showSnack2("Schlüssel entfernt");
+        render2();
+      }
+    };
+    function onChange(event) {
+      const el = event.target;
+      if (el.dataset?.change !== "garmin-source") return false;
+      apply2((state) => setGarminSource(state, el.dataset.id, el.value));
+      if (el.value && status.connected) sync2(void 0, true);
+      return true;
+    }
+    function auto() {
+      if (status.connected && !status.busy && navigator.onLine !== false && Date.now() - status.last > AUTO_EVERY_MS) sync2(void 0, true);
+    }
+    return { actions: actions2, onChange, auto };
   }
 
   // src/ui/sync.js
@@ -3170,6 +3488,7 @@ ${bannerHtml()}
     renderLayer();
   }
   var data = createDataController({ app, apply, flushQuiet, go, render, openSheet, closeSheet, showSnack });
+  var garmin = createGarminController({ app, apply, render, showSnack, storage: browserStorage(), available: Boolean(examples) });
   var training = createTrainingController({ app, root, apply, applyQuiet, flushQuiet, render, renderLayer, openSheet, closeSheet, showSnack });
   function setValue(habit, day, value, verb, note, choice) {
     const entries = entriesOf(app.data, habit.id);
@@ -3337,6 +3656,7 @@ ${bannerHtml()}
     "pick-next": () => pickShift(1),
     install: () => install.request(),
     ...data.actions,
+    ...garmin.actions,
     ...training.actions,
     fold: () => {
       app.ui.showDone = !app.ui.showDone;
@@ -3503,7 +3823,7 @@ ${bannerHtml()}
     }
     return true;
   }
-  document.addEventListener("change", (event) => onEntryChoice(event) || data.onChange(event) || training.onChange(event));
+  document.addEventListener("change", (event) => onEntryChoice(event) || data.onChange(event) || garmin.onChange(event) || training.onChange(event));
   var forms = { habit: saveHabit, amount: saveAmount, note: () => saveNote(app.ui.sheet.text), sprint: saveSprint, ...training.forms };
   document.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -3536,6 +3856,7 @@ ${bannerHtml()}
   document.addEventListener("visibilitychange", () => {
     checkDay();
     if (document.hidden) flushQuiet();
+    else garmin.auto();
   });
   window.addEventListener("pagehide", flushQuiet);
   training.startClock();
@@ -3544,5 +3865,6 @@ ${bannerHtml()}
   app.route = parseHash(location.hash);
   render();
   sync.start();
+  garmin.auto();
   install.start();
 })();

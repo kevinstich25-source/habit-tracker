@@ -815,8 +815,9 @@
     }
     return docs;
   }
-  function createStore(storage, seed = null) {
+  function createStore(storage) {
     let persistent = Boolean(storage);
+    let fresh = false;
     let written = /* @__PURE__ */ new Map();
     function save(state) {
       try {
@@ -853,7 +854,8 @@
           if (persistent) storage.removeItem(STORAGE_KEY);
           return state;
         }
-        return seed ? adopt(normalize(seed)) : emptyState();
+        fresh = true;
+        return emptyState();
       } catch {
         return emptyState();
       }
@@ -861,6 +863,9 @@
     return {
       get persistent() {
         return persistent;
+      },
+      get fresh() {
+        return fresh;
       },
       load,
       save
@@ -1456,6 +1461,8 @@ ${installBlock}
 <p class="hint u-inset">${note}</p>
 <button class="secondary" data-action="export">Sicherung als CSV exportieren</button>
 <p class="hint u-inset">Eine Datei mit allen Gewohnheiten, Einträgen, Notizen, Sprints, Plänen und Trainings. Sie lässt sich in Excel öffnen.</p>
+${app2.canShare ? `<button class="secondary" data-action="share">Sicherung teilen</button>
+<p class="hint u-inset">Öffnet das Teilen-Menü deines Geräts, zum Beispiel für E-Mail, Drive oder Claude. Die Datei enthält alle deine Daten.</p>` : ""}
 <label class="secondary filebtn"><input class="sr" type="file" accept=".csv,text/csv,text/plain" data-change="restore-file">Aus Sicherung wiederherstellen</label>
 <p class="hint u-inset">Wähle eine Datei, die diese App exportiert hat. Vor dem Ersetzen siehst du, was darin steht.</p></div>
 ${updateBlock}
@@ -1507,6 +1514,22 @@ ${updateBlock}
       return true;
     } catch {
       return false;
+    }
+  }
+  var asFile = (filename, text, type) => new File([text], filename, { type });
+  function canShareFiles() {
+    try {
+      return Boolean(navigator.share && navigator.canShare?.({ files: [asFile("probe.csv", "a", "text/csv")] }));
+    } catch {
+      return false;
+    }
+  }
+  async function shareFile(filename, text, title, type = "text/csv") {
+    try {
+      await navigator.share({ files: [asFile(filename, text, type)], title });
+      return "shared";
+    } catch (error) {
+      return error?.name === "AbortError" ? "cancelled" : "failed";
     }
   }
 
@@ -1597,6 +1620,12 @@ ${updateBlock}
       render2();
     });
     app2.update = updater.status();
+    app2.canShare = canShareFiles();
+    function begin(state) {
+      app2.ui.welcome = false;
+      apply2(() => state);
+      go2({ name: "heute" });
+    }
     async function readBackup(input) {
       const file = input.files?.[0];
       input.value = "";
@@ -1612,10 +1641,24 @@ ${updateBlock}
         showSnack2(saved ? "Sicherung exportiert" : "Die Sicherung konnte hier nicht gespeichert werden");
         render2();
       },
+      share: async () => {
+        flushQuiet2();
+        const result = await shareFile(exportFilename(app2.today), exportCsv(app2.data), "Habit-Tracker Sicherung");
+        if (result === "cancelled") return;
+        showSnack2(result === "shared" ? "Sicherung geteilt" : "Teilen ist hier nicht möglich. Nutze den Export.");
+        render2();
+      },
+      "start-empty": () => begin(app2.data),
+      // Die Beispiele beginnen heute, nicht an dem Tag, an dem sie geschrieben wurden.
+      "start-examples": () => {
+        const examples2 = normalize(app2.examples);
+        begin({ ...examples2, habits: examples2.habits.map((h) => ({ ...h, createdAt: app2.today })) });
+      },
       "restore-yes": () => {
         const restored = app2.ui.sheet?.state;
         if (!restored) return;
         closeSheet2();
+        app2.ui.welcome = false;
         app2.ui.openNotes = [];
         showSnack2("Sicherung wiederhergestellt");
         apply2(() => restored);
@@ -2150,6 +2193,24 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
 </div>
 <div class="page-foot"><button type="submit" class="primary">Sprint starten</button></div>
 </form></div>`;
+  }
+
+  // src/ui/start.js
+  function startView() {
+    return `<div class="shell"><main><div class="view start">
+<header class="head u-head-top"><h1>Willkommen</h1><p class="date">Womit möchtest du beginnen?</p></header>
+<div class="body u-gap-l">
+<div class="stack">
+<button class="primary" data-action="start-examples">Mit Beispielen beginnen</button>
+<p class="hint u-inset">Legt die Gewohnheit „Krafttraining“ und zwei Trainingspläne für Kurzhanteln an. Du kannst alles ändern oder löschen.</p></div>
+<div class="stack">
+<button class="secondary" data-action="start-empty">Leer beginnen</button>
+<p class="hint u-inset">Du legst deine Gewohnheiten und Pläne selbst an.</p></div>
+<div class="stack">
+<label class="secondary filebtn"><input class="sr" type="file" accept=".csv,text/csv,text/plain" data-change="restore-file">Aus Sicherung wiederherstellen</label>
+<p class="hint u-inset">Für ein neues Gerät: Wähle eine Datei, die du in dieser App exportiert hast.</p></div>
+<p class="hint u-inset">Deine Daten bleiben auf diesem Gerät.</p>
+</div></div></main></div>`;
   }
 
   // src/ui/sync.js
@@ -2953,15 +3014,18 @@ ${body}
   var shiftMonth = (day, n) => addMonths(day, n);
 
   // src/ui/app.js
-  var store = createStore(browserStorage(), globalThis.__HABIT_SEED__ ?? null);
+  var store = createStore(browserStorage());
+  var examples = globalThis.__HABIT_SEED__ ?? null;
   var day0 = today();
   var app = {
     data: store.load(),
     persistent: store.persistent,
     today: day0,
+    examples,
     route: { name: "heute" },
-    ui: { mode: "woche", week: day0, month: day0, day: day0, pickMode: "woche", pickMonth: day0, detailMonth: day0, detailTab: "sprints", sprintConfirm: false, showDone: false, sheet: null, snack: null, openNotes: [], openSession: null, libraryTag: "", librarySection: "kraft", trainConfirm: false }
+    ui: { mode: "woche", week: day0, month: day0, day: day0, pickMode: "woche", pickMonth: day0, detailMonth: day0, detailTab: "sprints", sprintConfirm: false, showDone: false, sheet: null, snack: null, openNotes: [], openSession: null, libraryTag: "", librarySection: "kraft", trainConfirm: false, welcome: false }
   };
+  app.ui.welcome = store.fresh && Boolean(examples);
   var root = document.getElementById("root");
   var layer = document.getElementById("layer");
   var snackTimer = null;
@@ -3026,6 +3090,7 @@ ${body}
     return "";
   }
   function shellHtml() {
+    if (app.ui.welcome) return startView();
     const section = app.route.name === "gewohnheit" ? "heute" : app.route.name;
     const cur = (name) => section === name ? ' aria-current="page"' : "";
     const tabs = [["heute", "Heute", icon.today()], ["uebersicht", "Übersicht", icon.overview()], ["training", "Training", icon.training()], ["einstellungen", "Einstellungen", icon.settings()]];

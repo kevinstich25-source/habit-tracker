@@ -428,6 +428,55 @@ button.calcell { width: 100%; }
 .dash-head .label { margin: 0; padding: 0; }
 .dash-head .textbtn { min-height: 32px; padding: 0; line-height: 32px; }
 
+/* Aktivitäten der Uhr: antippbare Zeilen und Detailansicht */
+.arow, .prow { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 16px; min-height: 56px; text-align: left; }
+.arow + .arow { border-top: 1px solid var(--line); }
+.arow-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.arow-main b { font-weight: 600; font-size: 15px; line-height: 20px; overflow-wrap: anywhere; }
+.arow-main span, .arow-side { font-size: 13px; line-height: 18px; color: var(--ink-2); }
+.arow-side { flex: 0 0 auto; text-align: right; max-width: 46%; }
+.arow svg, .prow svg { flex: 0 0 auto; color: var(--ink-2); }
+.prow p { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.alist { padding: 0; }
+.act-body { padding-bottom: 8px; }
+.hcard { padding: 14px 16px 10px; }
+.facts-list { margin: 0; padding: 0; }
+.facts-list > div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 11px 16px; }
+.facts-list > div + div { border-top: 1px solid var(--line); }
+.facts-list dt { color: var(--ink-2); font-size: 15px; line-height: 20px; }
+.facts-list dd { margin: 0; font-size: 15px; line-height: 20px; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+.zones-card { padding: 14px 16px; gap: 12px; }
+.zones-card > * + * { border-top: 0; }
+.zrow { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: baseline; }
+.zrow p { font-size: 14px; line-height: 20px; }
+.zrow p:first-child { display: flex; gap: 8px; }
+.zrow p:first-child span, .zrow p.num { color: var(--ink-2); font-size: 13px; }
+.zrow p.num { grid-column: 2; grid-row: 1; }
+.zrow .track { grid-column: 1 / -1; margin: 0; height: 8px; border-radius: 4px; }
+.zrow.z1 .track div { background: #8A96A3; }
+.zrow.z2 .track div { background: #4C9BD6; }
+.zrow.z3 .track div { background: #4FB58A; }
+.zrow.z4 .track div { background: #E0A13A; }
+.zrow.z5 .track div { background: #D9644F; }
+
+/* Dashboard: Kennzahlen oben, drei Kacheln je Thema */
+.kgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.kcard { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.klabel { font-size: 13px; line-height: 18px; font-weight: 600; color: var(--ink-2); }
+.kvalue { display: flex; flex-direction: column; }
+.kvalue b { font-family: var(--display); font-size: 28px; line-height: 34px; font-weight: 600; white-space: nowrap; }
+.kvalue span { font-size: 12px; line-height: 16px; color: var(--ink-2); }
+.kline { font-size: 12px; line-height: 16px; color: var(--ink-2); overflow-wrap: anywhere; }
+.kline i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--empty); }
+.kline.ok { color: var(--ink); font-weight: 600; }
+.kline.ok i { background: var(--accent); }
+.tiles.three { grid-template-columns: repeat(3, 1fr); }
+.tiles.three .tile { padding: 10px 10px; }
+.tiles.three .tile b { font-size: 20px; line-height: 26px; }
+.tiles.three .tile b small { font-size: 12px; }
+.wlegend { justify-content: flex-start; gap: 6px 14px; }
+.kgrid .kcard:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
 /* Bereich Training und Wissen. Farben, Abstände und Grundbausteine kommen aus styles.css. */
 
 /* Kleine Abwandlungen vorhandener Bausteine */

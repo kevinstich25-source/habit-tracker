@@ -1567,13 +1567,16 @@
 <div class="field"><label for="garmin-key">Persönlicher API-Schlüssel</label>
 ${g.show ? `<textarea class="input keybox" id="garmin-key" rows="9" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="4000">${esc(g.draft)}</textarea>` : `<input class="input" id="garmin-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="4000" value="${esc(g.draft)}">`}
 ${showButton}</div>
+<div class="field"><label for="garmin-relay">Adresse der Zwischenstation</label>
+<input class="input" id="garmin-relay" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200" placeholder="https://….workers.dev" value="${esc(g.relay)}">
+<p class="hint">Garmin lässt Abfragen direkt aus dem Browser nicht zu. Die Zwischenstation reicht sie durch.</p></div>
 ${error}
 <button class="secondary" data-action="garmin-connect"${g.busy ? " disabled" : ""}>${g.busy ? "Verbinde …" : "Verbinden und testen"}</button>
 <p class="hint u-inset">Den Schlüssel erzeugst du in Garmin Connect im Browser. Er bleibt auf diesem Gerät und steht nicht in der Datensicherung. Die App liest damit nur, sie ändert bei Garmin nichts.</p></div>`;
     }
     const when = g.last ? new Date(g.last).toLocaleString("de-DE", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "noch nie";
     return `<div class="stack"><h2 class="label">Garmin</h2>
-<div class="card lines"><div><p class="u-nowrap">Verbunden</p><p class="hint u-right">Zuletzt abgeglichen: ${when}</p></div></div>
+<div class="card lines"><div><p class="u-nowrap">Verbunden</p><p class="hint u-right">Zuletzt abgeglichen: ${when}</p></div>${g.relay ? `<div><p class="u-nowrap">Über</p><p class="hint u-right keyline">${esc(g.relay.replace("https://", ""))}</p></div>` : ""}</div>
 ${g.show ? `<p class="keytext">${esc(g.shownKey)}</p>` : ""}
 ${showButton}
 ${error}
@@ -2383,10 +2386,10 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       this.status = status;
     }
   };
-  async function call(fetcher, path, options) {
+  async function call(fetcher, base, path, options) {
     let response;
     try {
-      response = await fetcher(GARMIN_BASE + path, { ...options, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" });
+      response = await fetcher(base + path, { ...options, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" });
     } catch {
       throw new GarminError("blocked");
     }
@@ -2403,28 +2406,33 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     }
     return now + 20 * 36e5;
   }
-  async function requestToken(key, fetcher = fetch, now = Date.now()) {
-    const response = await call(fetcher, TOKEN_PATH, { method: "POST", headers: { Accept: "*/*", Authorization: `ApiKey ${key}` } });
+  async function requestToken(key, base = GARMIN_BASE, fetcher = fetch, now = Date.now()) {
+    const response = await call(fetcher, base, TOKEN_PATH, { method: "POST", headers: { Accept: "*/*", Authorization: `ApiKey ${key}` } });
     const token = (await response.text()).trim();
     if (!token) throw new GarminError("server", response.status);
     return { token, exp: expiry(token, now) };
   }
   var tokenFresh = (cached, now = Date.now()) => Boolean(cached?.token) && cached.exp - now > REFRESH_EARLY_MS;
-  async function read(path, token, fetcher) {
-    const response = await call(fetcher, path, { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } });
+  async function read(base, path, token, fetcher) {
+    const response = await call(fetcher, base, path, { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } });
     try {
       return await response.json();
     } catch {
       throw new GarminError("server", response.status);
     }
   }
-  async function fetchRange(token, start, end, fetcher = fetch) {
+  async function fetchRange(token, start, end, base = GARMIN_BASE, fetcher = fetch) {
     const query = new URLSearchParams({ start: "0", limit: "100", startDate: start, endDate: end });
     const [activities, steps] = await Promise.all([
-      read(`/activitylist-service/activities/search/activities?${query}`, token, fetcher),
-      read(`/usersummary-service/stats/steps/daily/${start}/${end}`, token, fetcher)
+      read(base, `/activitylist-service/activities/search/activities?${query}`, token, fetcher),
+      read(base, `/usersummary-service/stats/steps/daily/${start}/${end}`, token, fetcher)
     ]);
     return { activities: Array.isArray(activities) ? activities : [], steps: Array.isArray(steps) ? steps : [] };
+  }
+  function cleanRelay(text) {
+    const value = String(text ?? "").trim().replace(/\/+$/, "");
+    if (!value) return "";
+    return /^https:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.workers\.dev$/i.test(value) ? value.toLowerCase() : null;
   }
 
   // src/ui/garmin-actions.js
@@ -2447,7 +2455,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
   }
   function createGarminController({ app: app2, apply: apply2, render: render2, showSnack: showSnack2, storage, available }) {
     let saved = available ? readSaved(storage) : null;
-    const status = { available, connected: Boolean(saved), busy: false, error: "", last: saved?.last ?? 0, preview: null, written: null, draft: "", show: false, shownKey: "" };
+    const status = { available, connected: Boolean(saved), busy: false, error: "", last: saved?.last ?? 0, preview: null, written: null, draft: "", show: false, shownKey: "", relay: saved?.relay ?? "" };
     app2.garmin = status;
     function persist() {
       try {
@@ -2467,7 +2475,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       const today2 = data2.steps.find((s) => s?.calendarDate === app2.today);
       return { activities, steps: Number(today2?.totalSteps) > 0 ? Math.round(today2.totalSteps) : null };
     }
-    async function sync2(key, quiet = false) {
+    async function sync2(key, quiet = false, relay = saved?.relay ?? "") {
       if (status.busy) return;
       const first = Boolean(key);
       const useKey = key ?? saved?.key;
@@ -2475,9 +2483,10 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       Object.assign(status, { busy: true, error: "" });
       render2();
       try {
-        const fresh = saved?.key === useKey && tokenFresh(saved) ? saved : await requestToken(useKey);
-        saved = { key: useKey, token: fresh.token, exp: fresh.exp, last: saved?.last ?? 0 };
-        const data2 = await fetchRange(saved.token, addDays(app2.today, -DAYS_BACK), app2.today);
+        const base = relay || GARMIN_BASE;
+        const fresh = saved?.key === useKey && tokenFresh(saved) ? saved : await requestToken(useKey, base);
+        saved = { key: useKey, relay, token: fresh.token, exp: fresh.exp, last: saved?.last ?? 0 };
+        const data2 = await fetchRange(saved.token, addDays(app2.today, -DAYS_BACK), app2.today, base);
         saved.last = Date.now();
         persist();
         Object.assign(status, { connected: true, last: saved.last, preview: preview(data2), draft: "", show: false, shownKey: "" });
@@ -2511,7 +2520,13 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
           render2();
           return;
         }
-        sync2(key);
+        const relay = cleanRelay(status.relay);
+        if (relay === null) {
+          status.error = "Die Adresse der Zwischenstation muss mit https:// beginnen und auf workers.dev enden.";
+          render2();
+          return;
+        }
+        sync2(key, false, relay);
       },
       "garmin-sync": () => sync2(),
       // Anzeigen oder verbergen: beim Eintragen der getippte, danach der hinterlegte Schlüssel.
@@ -2536,8 +2551,9 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       return true;
     }
     function onInput(event) {
-      if (event.target.id !== "garmin-key") return false;
-      status.draft = event.target.value;
+      if (event.target.id === "garmin-relay") status.relay = event.target.value;
+      else if (event.target.id === "garmin-key") status.draft = event.target.value;
+      else return false;
       if (status.error) {
         status.error = "";
         document.getElementById("garmin-error")?.remove();

@@ -902,6 +902,13 @@
     const inst = app2.install;
     const installBlock = inst === "none" ? "" : `<div class="stack"><h2 class="label">App</h2>${inst === "standalone" ? '<div class="card lines"><div><p>Installiert</p><p class="hint">Läuft als eigene App</p></div></div>' : `<button class="secondary" data-action="install">${inst === "installed" ? "Installierte App öffnen" : "Als App installieren"}</button>
 <p class="hint" style="padding:0 8px">Die App bekommt ein eigenes Symbol und ein eigenes Fenster.</p>`}</div>`;
+    const up = app2.update;
+    const upText = { idle: "", checking: "Suche nach einer neuen Version …", current: "Du hast die neueste Version.", offline: "Keine Verbindung. Versuch es später noch einmal.", loading: "Neue Version wird geladen …" }[up.state];
+    const built = up.time ? new Date(up.time).toLocaleString("de-DE", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    const updateBlock = !up.available ? "" : `<div class="stack"><h2 class="label">Version</h2>
+<div class="card lines"><div><p>Stand</p><p class="hint" style="text-align:right">${built}</p></div></div>
+<button class="secondary" data-action="update"${up.state === "checking" || up.state === "loading" ? " disabled" : ""}>App aktualisieren</button>
+<p class="hint" style="padding:0 8px" role="status">${upText || "Holt die neueste Version der App. Deine Gewohnheiten, Einträge und Trainings bleiben erhalten."}</p></div>`;
     return `<div class="view">
 <header class="head" style="padding-top:52px"><h1>Einstellungen</h1></header>
 <div class="body" style="gap:24px">
@@ -912,7 +919,10 @@ ${pausedBlock}
 ${installBlock}
 <div class="stack"><h2 class="label">Daten</h2>
 <div class="card lines"><div><p>Speicherort</p><p class="hint" style="text-align:right">${where}</p></div></div>
-<p class="hint" style="padding:0 8px">${note}</p></div>
+<p class="hint" style="padding:0 8px">${note}</p>
+<button class="secondary" data-action="export">Sicherung als CSV exportieren</button>
+<p class="hint" style="padding:0 8px">Eine Datei mit allen Gewohnheiten, Einträgen, Notizen, Sprints, Plänen und Trainings. Sie lässt sich in Excel öffnen.</p></div>
+${updateBlock}
 </div></div>`;
   }
 
@@ -1193,6 +1203,241 @@ ${matrix(app2)}
 </div>`;
   }
 
+  // src/core/training.js
+  var lines = (text) => String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 12).map((l) => l.slice(0, 300));
+  function emptyTraining() {
+    return { custom: [], videos: {}, plans: [], sessions: [], active: null };
+  }
+  function trainingOf(state) {
+    return { ...emptyTraining(), ...state.training ?? {} };
+  }
+  var change = (state, fn) => ({ ...state, training: fn(trainingOf(state)) });
+  function allExercises(state) {
+    return [...LIBRARY, ...trainingOf(state).custom].sort((a, b) => a.name.localeCompare(b.name, "de"));
+  }
+  function exerciseById(state, id) {
+    return LIBRARY.find((e) => e.id === id) ?? trainingOf(state).custom.find((e) => e.id === id) ?? null;
+  }
+  function exerciseName(state, id) {
+    return exerciseById(state, id)?.name ?? "Gelöschte Übung";
+  }
+  var isLink = (url) => /^https:\/\/\S+$/.test(String(url ?? "").trim());
+  function videoLink(state, exercise) {
+    const own = trainingOf(state).videos[exercise.id];
+    if (isLink(own)) return { kind: "own", url: own.trim(), own: true };
+    if (exercise.video) return { kind: "video", url: `https://www.youtube.com/watch?v=${exercise.video.id}`, title: exercise.video.title, own: false };
+    return { kind: "search", own: false, url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${exercise.name} Kurzhantel Ausführung`)}`, own: false };
+  }
+  function validateExercise(input) {
+    const errors = {};
+    if (!input.builtin) {
+      const name = String(input.name ?? "").trim();
+      if (!name) errors.name = "Gib der Übung einen Namen.";
+      if (name.length > 60) errors.name = "Der Name darf höchstens 60 Zeichen haben.";
+      if (!(input.tags?.length > 0)) errors.tags = "Wähle mindestens einen Körperbereich.";
+    }
+    const video2 = String(input.video ?? "").trim();
+    if (video2 && !isLink(video2)) errors.video = "Der Link muss mit https:// beginnen.";
+    return errors;
+  }
+  function saveExercise(state, input) {
+    return change(state, (t) => {
+      const id = input.id ?? newId();
+      const video2 = String(input.video ?? "").trim();
+      const videos = { ...t.videos };
+      if (video2) videos[id] = video2;
+      else delete videos[id];
+      if (input.builtin) return { ...t, videos };
+      const exercise = { id, name: String(input.name).trim(), tags: TAGS.filter((tag) => input.tags.includes(tag)), how: lines(input.how), tips: lines(input.tips) };
+      const custom = t.custom.some((e) => e.id === id) ? t.custom.map((e) => e.id === id ? exercise : e) : [...t.custom, exercise];
+      return { ...t, custom, videos };
+    });
+  }
+  function removeExercise(state, id) {
+    return change(state, (t) => {
+      const videos = { ...t.videos };
+      delete videos[id];
+      return { ...t, custom: t.custom.filter((e) => e.id !== id), videos };
+    });
+  }
+  function validatePlan(state, input) {
+    const errors = {};
+    if (!String(input.name ?? "").trim()) errors.name = "Gib dem Plan einen Namen.";
+    if (!(input.items?.length > 0)) errors.items = "Füge mindestens eine Übung hinzu.";
+    else if (input.items.some((i) => !exerciseById(state, i.exerciseId))) errors.items = "Wähle bei jeder Zeile eine Übung.";
+    else if (input.items.some((i) => !(Number.isInteger(i.sets) && i.sets >= 1 && i.sets <= 10))) errors.items = "Jede Übung braucht 1 bis 10 Sätze.";
+    return errors;
+  }
+  function savePlan(state, input) {
+    const plan = {
+      id: input.id ?? newId(),
+      name: String(input.name).trim(),
+      habitId: input.habitId ?? "",
+      video: /^[\w-]{11}$/.test(input.video ?? "") ? input.video : "",
+      // YouTube-Video, aus dem der Plan stammt
+      // Die letzte Übung kann nichts mehr an eine nächste binden.
+      items: input.items.map((i, k) => ({ id: i.id ?? newId(), exerciseId: i.exerciseId, sets: i.sets, link: Boolean(i.link) && k < input.items.length - 1 }))
+    };
+    return change(state, (t) => ({ ...t, plans: t.plans.some((p) => p.id === plan.id) ? t.plans.map((p) => p.id === plan.id ? plan : p) : [...t.plans, plan] }));
+  }
+  function removePlan(state, id) {
+    return change(state, (t) => ({ ...t, plans: t.plans.filter((p) => p.id !== id) }));
+  }
+  function planById(state, id) {
+    return trainingOf(state).plans.find((p) => p.id === id) ?? null;
+  }
+  function groupsOf(plan) {
+    const groups = [];
+    let open = null;
+    for (const item of plan.items) {
+      if (open) open.push(item);
+      else groups.push(open = [item]);
+      if (!item.link) open = null;
+    }
+    return groups;
+  }
+  function sequence(plan) {
+    const steps = [];
+    groupsOf(plan).forEach((group, g) => {
+      const rounds = Math.max(...group.map((i) => i.sets));
+      for (let n = 1; n <= rounds; n++) {
+        for (const item of group) {
+          if (n <= item.sets) steps.push({ ex: item.exerciseId, n, g });
+        }
+      }
+    });
+    return steps;
+  }
+  function planTotals(plan) {
+    return { exercises: plan.items.length, sets: plan.items.reduce((sum, i) => sum + i.sets, 0) };
+  }
+  function startSession(state, planId, day, now = Date.now()) {
+    const plan = planById(state, planId);
+    if (!plan || trainingOf(state).active) return state;
+    const sets = sequence(plan).map((s) => ({ ...s, w: null, r: null, note: "", done: false }));
+    return change(state, (t) => ({ ...t, active: { id: newId(), planId, planName: plan.name, day, start: now, end: null, sets } }));
+  }
+  function updateSet(state, index, patch) {
+    return change(state, (t) => !t.active ? t : { ...t, active: { ...t.active, sets: t.active.sets.map((s, i) => i === index ? { ...s, ...patch } : s) } });
+  }
+  function lastValues(state, exerciseId, n) {
+    const sessions = [...trainingOf(state).sessions].sort((a, b) => b.start - a.start);
+    for (const session of sessions) {
+      const mine = session.sets.filter((s) => s.ex === exerciseId && (s.w !== null || s.r !== null));
+      if (!mine.length) continue;
+      const hit = mine.find((s) => s.n === n) ?? mine[mine.length - 1];
+      return { w: hit.w, r: hit.r, note: hit.note ?? "", day: session.day };
+    }
+    return null;
+  }
+  function toggleSet(state, index) {
+    const set = trainingOf(state).active?.sets[index];
+    if (!set) return state;
+    if (set.done) return updateSet(state, index, { done: false });
+    const last = lastValues(state, set.ex, set.n);
+    return updateSet(state, index, { done: true, w: set.w ?? last?.w ?? null, r: set.r ?? last?.r ?? null });
+  }
+  function finishSession(state, now = Date.now()) {
+    return change(state, (t) => {
+      if (!t.active) return t;
+      const sets = t.active.sets.filter((s) => s.done || s.w !== null || s.r !== null).map((s) => ({ ...s, done: true }));
+      return { ...t, active: null, sessions: [...t.sessions, { ...t.active, sets, end: now }] };
+    });
+  }
+  function cancelSession(state) {
+    return change(state, (t) => ({ ...t, active: null }));
+  }
+  function removeSession(state, id) {
+    return change(state, (t) => ({ ...t, sessions: t.sessions.filter((s) => s.id !== id) }));
+  }
+  function sessionSummary(session, now = Date.now()) {
+    const done = session.sets.filter((s) => s.done);
+    return {
+      sets: done.length,
+      total: session.sets.length,
+      volume: done.reduce((sum, s) => sum + (s.w ?? 0) * (s.r ?? 0), 0),
+      minutes: Math.max(0, Math.round(((session.end ?? now) - session.start) / 6e4))
+    };
+  }
+  function lastSessionOf(state, planId) {
+    return trainingOf(state).sessions.filter((s) => s.planId === planId).sort((a, b) => b.start - a.start)[0] ?? null;
+  }
+  function clock(ms) {
+    const s = Math.max(0, Math.floor(ms / 1e3));
+    const two = (n) => String(n).padStart(2, "0");
+    const h = Math.floor(s / 3600);
+    return h ? `${h}:${two(Math.floor(s % 3600 / 60))}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+  }
+
+  // src/core/export.js
+  var CSV_COLUMNS = ["Bereich", "Datum", "Gewohnheit", "Wert", "Einheit", "Ziel", "Rhythmus", "Notiz", "Plan", "Übung", "Satz", "Gewicht (kg)", "Wiederholungen", "Dauer (min)", "Bis"];
+  var number = (n) => typeof n === "number" && Number.isFinite(n) ? String(n).replace(".", ",") : "";
+  function csvCell(value) {
+    let text = value === null || value === void 0 ? "" : String(value);
+    if (typeof value === "string" && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+    return /[";\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  }
+  function exportRows(state) {
+    const rows = [];
+    const add = (row2) => rows.push(CSV_COLUMNS.map((column) => row2[column] ?? ""));
+    const habits = [...state.habits].sort((a, b) => (a.pos ?? 0) - (b.pos ?? 0));
+    for (const h of habits) {
+      add({ Bereich: "Gewohnheit", Datum: h.createdAt, Gewohnheit: h.name, Einheit: h.unit, Ziel: number(h.target), Rhythmus: scheduleText(h.schedule), Notiz: h.paused ? "pausiert" : "" });
+    }
+    for (const h of habits) {
+      for (const day of Object.keys(state.entries[h.id] ?? {}).sort()) {
+        const entry = state.entries[h.id][day];
+        add({ Bereich: "Eintrag", Datum: day, Gewohnheit: h.name, Wert: number(entry.v), Einheit: h.unit, Notiz: entry.n });
+      }
+    }
+    for (const h of habits) {
+      for (const s of [...h.sprints ?? []].sort((a, b) => a.start.localeCompare(b.start))) {
+        const schedule = sprintSchedule(s);
+        add({ Bereich: "Sprint", Datum: s.start, Gewohnheit: h.name, Wert: number(s.days), Einheit: "Tage", Ziel: number(s.target), Rhythmus: schedule ? scheduleText(schedule) : scheduleText(h.schedule), Notiz: s.endedAt ? "vorzeitig beendet" : "", Bis: s.endedAt ?? sprintEnd(s) });
+      }
+    }
+    const training2 = trainingOf(state);
+    for (const plan of training2.plans) {
+      plan.items.forEach((item, i) => {
+        const inSuperset = item.link || plan.items[i - 1]?.link;
+        add({ Bereich: "Plan", Plan: plan.name, Übung: exerciseName(state, item.exerciseId), Satz: number(item.sets), Notiz: inSuperset ? "Supersatz" : "" });
+      });
+    }
+    for (const session of [...training2.sessions].sort((a, b) => a.start - b.start)) {
+      add({ Bereich: "Training", Datum: session.day, Plan: session.planName, Satz: number(session.sets.length), "Dauer (min)": number(Math.max(0, Math.round((session.end - session.start) / 6e4))) });
+      for (const set of session.sets) {
+        add({ Bereich: "Satz", Datum: session.day, Plan: session.planName, Übung: exerciseName(state, set.ex), Satz: number(set.n), "Gewicht (kg)": number(set.w), Wiederholungen: number(set.r), Notiz: set.note });
+      }
+    }
+    return rows;
+  }
+  function exportCsv(state) {
+    return `\uFEFF${[CSV_COLUMNS, ...exportRows(state)].map((row2) => row2.map(csvCell).join(";")).join("\r\n")}\r
+`;
+  }
+  var exportFilename = (day) => `habit-tracker-sicherung-${day}.csv`;
+
+  // src/ui/files.js
+  async function saveFile(filename, text, type = "text/csv;charset=utf-8") {
+    try {
+      const downloads = await globalThis.claude?.use?.("downloads");
+      if (downloads) {
+        await downloads.save({ filename, data: text });
+        return true;
+      }
+      if (globalThis.claude?.use) return false;
+      const url = URL.createObjectURL(new Blob([text], { type }));
+      const link = Object.assign(document.createElement("a"), { href: url, download: filename });
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1e4);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // src/ui/install.js
   var ACCENT = "#1D6B5F";
   function drawIcon(size = 256) {
@@ -1263,6 +1508,38 @@ ${matrix(app2)}
       }
     }
     return { start, request, status: () => state };
+  }
+
+  // src/ui/update.js
+  function createUpdater(onChange) {
+    const build = globalThis.__BUILD__ ?? null;
+    let state = "idle";
+    const set = (next) => {
+      state = next;
+      onChange();
+    };
+    async function run() {
+      if (!build || state === "checking" || state === "loading") return;
+      set("checking");
+      let latest;
+      try {
+        const response = await fetch(`version.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!response.ok) throw new Error(String(response.status));
+        latest = await response.json();
+      } catch {
+        return set("offline");
+      }
+      if (latest.stamp === build.stamp) return set("current");
+      set("loading");
+      try {
+        const registration = await navigator.serviceWorker?.getRegistration();
+        await registration?.update();
+        for (const key of await caches.keys()) await caches.delete(key);
+      } catch {
+      }
+      location.reload();
+    }
+    return { run, status: () => ({ available: Boolean(build), time: build?.time ?? null, state }) };
   }
 
   // src/ui/sheets.js
@@ -1544,172 +1821,6 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
         else if (mode !== "local") pending.push(op);
       }
     };
-  }
-
-  // src/core/training.js
-  var lines = (text) => String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 12).map((l) => l.slice(0, 300));
-  function emptyTraining() {
-    return { custom: [], videos: {}, plans: [], sessions: [], active: null };
-  }
-  function trainingOf(state) {
-    return { ...emptyTraining(), ...state.training ?? {} };
-  }
-  var change = (state, fn) => ({ ...state, training: fn(trainingOf(state)) });
-  function allExercises(state) {
-    return [...LIBRARY, ...trainingOf(state).custom].sort((a, b) => a.name.localeCompare(b.name, "de"));
-  }
-  function exerciseById(state, id) {
-    return LIBRARY.find((e) => e.id === id) ?? trainingOf(state).custom.find((e) => e.id === id) ?? null;
-  }
-  function exerciseName(state, id) {
-    return exerciseById(state, id)?.name ?? "Gelöschte Übung";
-  }
-  var isLink = (url) => /^https:\/\/\S+$/.test(String(url ?? "").trim());
-  function videoLink(state, exercise) {
-    const own = trainingOf(state).videos[exercise.id];
-    if (isLink(own)) return { kind: "own", url: own.trim(), own: true };
-    if (exercise.video) return { kind: "video", url: `https://www.youtube.com/watch?v=${exercise.video.id}`, title: exercise.video.title, own: false };
-    return { kind: "search", own: false, url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${exercise.name} Kurzhantel Ausführung`)}`, own: false };
-  }
-  function validateExercise(input) {
-    const errors = {};
-    if (!input.builtin) {
-      const name = String(input.name ?? "").trim();
-      if (!name) errors.name = "Gib der Übung einen Namen.";
-      if (name.length > 60) errors.name = "Der Name darf höchstens 60 Zeichen haben.";
-      if (!(input.tags?.length > 0)) errors.tags = "Wähle mindestens einen Körperbereich.";
-    }
-    const video2 = String(input.video ?? "").trim();
-    if (video2 && !isLink(video2)) errors.video = "Der Link muss mit https:// beginnen.";
-    return errors;
-  }
-  function saveExercise(state, input) {
-    return change(state, (t) => {
-      const id = input.id ?? newId();
-      const video2 = String(input.video ?? "").trim();
-      const videos = { ...t.videos };
-      if (video2) videos[id] = video2;
-      else delete videos[id];
-      if (input.builtin) return { ...t, videos };
-      const exercise = { id, name: String(input.name).trim(), tags: TAGS.filter((tag) => input.tags.includes(tag)), how: lines(input.how), tips: lines(input.tips) };
-      const custom = t.custom.some((e) => e.id === id) ? t.custom.map((e) => e.id === id ? exercise : e) : [...t.custom, exercise];
-      return { ...t, custom, videos };
-    });
-  }
-  function removeExercise(state, id) {
-    return change(state, (t) => {
-      const videos = { ...t.videos };
-      delete videos[id];
-      return { ...t, custom: t.custom.filter((e) => e.id !== id), videos };
-    });
-  }
-  function validatePlan(state, input) {
-    const errors = {};
-    if (!String(input.name ?? "").trim()) errors.name = "Gib dem Plan einen Namen.";
-    if (!(input.items?.length > 0)) errors.items = "Füge mindestens eine Übung hinzu.";
-    else if (input.items.some((i) => !exerciseById(state, i.exerciseId))) errors.items = "Wähle bei jeder Zeile eine Übung.";
-    else if (input.items.some((i) => !(Number.isInteger(i.sets) && i.sets >= 1 && i.sets <= 10))) errors.items = "Jede Übung braucht 1 bis 10 Sätze.";
-    return errors;
-  }
-  function savePlan(state, input) {
-    const plan = {
-      id: input.id ?? newId(),
-      name: String(input.name).trim(),
-      habitId: input.habitId ?? "",
-      video: /^[\w-]{11}$/.test(input.video ?? "") ? input.video : "",
-      // YouTube-Video, aus dem der Plan stammt
-      // Die letzte Übung kann nichts mehr an eine nächste binden.
-      items: input.items.map((i, k) => ({ id: i.id ?? newId(), exerciseId: i.exerciseId, sets: i.sets, link: Boolean(i.link) && k < input.items.length - 1 }))
-    };
-    return change(state, (t) => ({ ...t, plans: t.plans.some((p) => p.id === plan.id) ? t.plans.map((p) => p.id === plan.id ? plan : p) : [...t.plans, plan] }));
-  }
-  function removePlan(state, id) {
-    return change(state, (t) => ({ ...t, plans: t.plans.filter((p) => p.id !== id) }));
-  }
-  function planById(state, id) {
-    return trainingOf(state).plans.find((p) => p.id === id) ?? null;
-  }
-  function groupsOf(plan) {
-    const groups = [];
-    let open = null;
-    for (const item of plan.items) {
-      if (open) open.push(item);
-      else groups.push(open = [item]);
-      if (!item.link) open = null;
-    }
-    return groups;
-  }
-  function sequence(plan) {
-    const steps = [];
-    groupsOf(plan).forEach((group, g) => {
-      const rounds = Math.max(...group.map((i) => i.sets));
-      for (let n = 1; n <= rounds; n++) {
-        for (const item of group) {
-          if (n <= item.sets) steps.push({ ex: item.exerciseId, n, g });
-        }
-      }
-    });
-    return steps;
-  }
-  function planTotals(plan) {
-    return { exercises: plan.items.length, sets: plan.items.reduce((sum, i) => sum + i.sets, 0) };
-  }
-  function startSession(state, planId, day, now = Date.now()) {
-    const plan = planById(state, planId);
-    if (!plan || trainingOf(state).active) return state;
-    const sets = sequence(plan).map((s) => ({ ...s, w: null, r: null, note: "", done: false }));
-    return change(state, (t) => ({ ...t, active: { id: newId(), planId, planName: plan.name, day, start: now, end: null, sets } }));
-  }
-  function updateSet(state, index, patch) {
-    return change(state, (t) => !t.active ? t : { ...t, active: { ...t.active, sets: t.active.sets.map((s, i) => i === index ? { ...s, ...patch } : s) } });
-  }
-  function lastValues(state, exerciseId, n) {
-    const sessions = [...trainingOf(state).sessions].sort((a, b) => b.start - a.start);
-    for (const session of sessions) {
-      const mine = session.sets.filter((s) => s.ex === exerciseId && (s.w !== null || s.r !== null));
-      if (!mine.length) continue;
-      const hit = mine.find((s) => s.n === n) ?? mine[mine.length - 1];
-      return { w: hit.w, r: hit.r, note: hit.note ?? "", day: session.day };
-    }
-    return null;
-  }
-  function toggleSet(state, index) {
-    const set = trainingOf(state).active?.sets[index];
-    if (!set) return state;
-    if (set.done) return updateSet(state, index, { done: false });
-    const last = lastValues(state, set.ex, set.n);
-    return updateSet(state, index, { done: true, w: set.w ?? last?.w ?? null, r: set.r ?? last?.r ?? null });
-  }
-  function finishSession(state, now = Date.now()) {
-    return change(state, (t) => {
-      if (!t.active) return t;
-      const sets = t.active.sets.filter((s) => s.done || s.w !== null || s.r !== null).map((s) => ({ ...s, done: true }));
-      return { ...t, active: null, sessions: [...t.sessions, { ...t.active, sets, end: now }] };
-    });
-  }
-  function cancelSession(state) {
-    return change(state, (t) => ({ ...t, active: null }));
-  }
-  function removeSession(state, id) {
-    return change(state, (t) => ({ ...t, sessions: t.sessions.filter((s) => s.id !== id) }));
-  }
-  function sessionSummary(session, now = Date.now()) {
-    const done = session.sets.filter((s) => s.done);
-    return {
-      sets: done.length,
-      total: session.sets.length,
-      volume: done.reduce((sum, s) => sum + (s.w ?? 0) * (s.r ?? 0), 0),
-      minutes: Math.max(0, Math.round(((session.end ?? now) - session.start) / 6e4))
-    };
-  }
-  function lastSessionOf(state, planId) {
-    return trainingOf(state).sessions.filter((s) => s.planId === planId).sort((a, b) => b.start - a.start)[0] ?? null;
-  }
-  function clock(ms) {
-    const s = Math.max(0, Math.floor(ms / 1e3));
-    const two = (n) => String(n).padStart(2, "0");
-    const h = Math.floor(s / 3600);
-    return h ? `${h}:${two(Math.floor(s % 3600 / 60))}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
   }
 
   // src/core/images.js
@@ -2244,6 +2355,11 @@ ${body}
     render();
   });
   app.install = install.status();
+  var updater = createUpdater(() => {
+    app.update = updater.status();
+    render();
+  });
+  app.update = updater.status();
   function parseHash(hash) {
     const name = hash.replace(/^#/, "");
     if (name === "uebersicht" || name === "einstellungen" || name === "training") return { name };
@@ -2516,6 +2632,13 @@ ${bannerHtml()}
     "pick-prev": () => pickShift(-1),
     "pick-next": () => pickShift(1),
     install: () => install.request(),
+    update: () => updater.run(),
+    export: async () => {
+      flushQuiet();
+      const saved = await saveFile(exportFilename(app.today), exportCsv(app.data));
+      showSnack(saved ? "Sicherung exportiert" : "Die Sicherung konnte hier nicht gespeichert werden");
+      render();
+    },
     ...training.actions,
     fold: () => {
       app.ui.showDone = !app.ui.showDone;

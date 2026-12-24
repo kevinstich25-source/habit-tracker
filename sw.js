@@ -1,6 +1,6 @@
 // Haelt die App im Geraet vor, damit sie ohne Netz startet.
 // Die Seite selbst kommt bevorzugt frisch aus dem Netz, damit neue Versionen ankommen; ohne Netz aus dem Vorrat.
-const CACHE = 'habit-tracker-d9b4d39665';
+const CACHE = 'habit-tracker-4a06506f90';
 const SHELL = ['./', 'index.html', 'app.js', 'seed.js', 'boot.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -16,6 +16,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
+  if (new URL(request.url).pathname.endsWith('/version.json')) return; // immer frisch aus dem Netz, nie aus dem Vorrat
   const keep = (response) => {
     if (response.ok || response.type === 'opaque') caches.open(CACHE).then((c) => c.put(request, response.clone()));
     return response;

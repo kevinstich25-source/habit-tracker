@@ -197,7 +197,7 @@
   }
   function setEntry(state, id, day, value, now = Date.now()) {
     const mine = { ...entriesOf(state, id) };
-    const { g, ...kept } = mine[day] ?? {};
+    const { g, hr, hm, im, iv, hs, ...kept } = mine[day] ?? {};
     if (value > 0) mine[day] = { ...kept, v: value, t: now };
     else delete mine[day];
     return { ...state, entries: { ...state.entries, [id]: mine } };
@@ -690,7 +690,7 @@
   }
   var validSprint = (s) => isObject(s) && isId(s.id) && isDay(s.start) && isCount(s.days, 1, 365) && optional(s.target, (t) => isNum(t) && t > 0) && optional(s.schedule, validSchedule) && optional(s.endedAt, isDay);
   var validHabit = (h) => isObject(h) && isId(h.id) && isText(h.name, 200) && h.name.trim() !== "" && ["check", "amount"].includes(h.type) && validSchedule(h.schedule) && isDay(h.createdAt) && isNum(h.target) && h.target > 0 && optional(h.unit, (u) => isText(u, 100)) && optional(h.choice, (c) => isObject(c) && isText(c.label, 40) && texts(c.options, 40) && c.options.length >= 1 && c.options.length <= 30) && optional(h.garmin, (g) => ["cardio", "steps", "strength"].includes(g));
-  var validEntry = (e) => isObject(e) && isNum(e.v) && optional(e.t, isNum) && optional(e.n, (n) => isText(n, 2e3)) && optional(e.c, (c) => isText(c, 40)) && optional(e.g, (g) => g === 1);
+  var validEntry = (e) => isObject(e) && isNum(e.v) && optional(e.t, isNum) && optional(e.n, (n) => isText(n, 2e3)) && optional(e.c, (c) => isText(c, 40)) && optional(e.g, (g) => g === 1) && optional(e.hr, (n) => isCount(n, 20, 260)) && optional(e.hm, (n) => isCount(n, 20, 260)) && optional(e.im, (n) => isCount(n, 0, 1440)) && optional(e.iv, (n) => isCount(n, 0, 1440)) && optional(e.hs, (s) => Array.isArray(s) && s.length <= 120 && s.every((p) => Array.isArray(p) && p.length === 2 && isCount(p[0], 0, 1440) && isCount(p[1], 20, 260)));
   var validExercise = (e) => isObject(e) && isId(e.id) && isText(e.name, 100) && e.name.trim() !== "" && Array.isArray(e.tags) && e.tags.every((t) => TAGS.includes(t)) && optional(e.how, (l) => texts(l, 500)) && optional(e.tips, (l) => texts(l, 500));
   var validPlan = (p) => isObject(p) && isId(p.id) && isText(p.name, 100) && optional(p.habitId, (h) => isText(h, 100)) && optional(p.video, (v) => v === "" || /^[\w-]{11}$/.test(v)) && Array.isArray(p.items) && p.items.every((i) => isObject(i) && optional(i.id, isId) && isId(i.exerciseId) && isCount(i.sets, 1, 10));
   var validSet = (s) => isObject(s) && isId(s.ex) && isCount(s.n, 1, 10) && isCount(s.g, 0, 1e3) && optional(s.w, isNum) && optional(s.r, isNum) && optional(s.note, (n) => isText(n, 500));
@@ -1275,6 +1275,11 @@
     return null;
   }
   var isDay2 = (text) => /^\d{4}-\d{2}-\d{2}$/.test(text);
+  var gmtMs = (text) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(text ?? ""));
+    return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
+  };
+  var whole = (n, min, max) => Number.isFinite(Number(n)) && Number(n) >= min && Number(n) <= max ? Math.round(Number(n)) : null;
   function summarizeActivities(activities) {
     const days = {};
     for (const a of Array.isArray(activities) ? activities : []) {
@@ -1282,19 +1287,63 @@
       const seconds = Number(a?.duration);
       const kind = activityKind(a?.activityType?.typeKey);
       if (!isDay2(day) || !kind || !(seconds > 0)) continue;
-      const d = days[day] ?? (days[day] = { cardio: 0, strength: 0, kinds: {} });
-      if (kind === "kraft") d.strength += seconds;
-      else {
-        d.cardio += seconds;
-        d.kinds[kind] = (d.kinds[kind] ?? 0) + seconds;
+      const d = days[day] ?? (days[day] = { cardio: 0, strength: 0, kinds: {}, hrSum: 0, hrTime: 0, max: 0, moderate: 0, vigorous: 0, longest: 0, window: null });
+      if (kind === "kraft") {
+        d.strength += seconds;
+        continue;
+      }
+      d.cardio += seconds;
+      d.kinds[kind] = (d.kinds[kind] ?? 0) + seconds;
+      const avg = whole(a.averageHR, 20, 260);
+      if (avg) {
+        d.hrSum += avg * seconds;
+        d.hrTime += seconds;
+      }
+      d.max = Math.max(d.max, whole(a.maxHR, 20, 260) ?? 0);
+      d.moderate += whole(a.moderateIntensityMinutes, 0, 1440) ?? 0;
+      d.vigorous += whole(a.vigorousIntensityMinutes, 0, 1440) ?? 0;
+      const start = gmtMs(a.startTimeGMT);
+      if (seconds > d.longest && start !== null) {
+        d.longest = seconds;
+        d.window = { start, end: start + Math.round(Number(a.elapsedDuration) > 0 ? a.elapsedDuration : seconds) * 1e3 };
       }
     }
     const out = {};
     for (const [day, d] of Object.entries(days)) {
       const kind = Object.entries(d.kinds).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
-      out[day] = { cardioMinutes: Math.round(d.cardio / 60), strengthMinutes: Math.round(d.strength / 60), kind };
+      out[day] = {
+        cardioMinutes: Math.round(d.cardio / 60),
+        strengthMinutes: Math.round(d.strength / 60),
+        kind,
+        hr: d.hrTime ? Math.round(d.hrSum / d.hrTime) : 0,
+        hm: d.max,
+        im: Math.min(d.moderate, 1440),
+        iv: Math.min(d.vigorous, 1440),
+        window: d.window
+      };
     }
     return out;
+  }
+  var HEART_POINTS = 90;
+  function heartSeries(values, window2, max = HEART_POINTS) {
+    if (!window2 || !Array.isArray(values)) return [];
+    const points = [];
+    for (const pair of values) {
+      const ts = Number(pair?.[0]);
+      const bpm = whole(pair?.[1], 20, 260);
+      if (!bpm || !(ts >= window2.start && ts <= window2.end)) continue;
+      points.push([Math.min(1440, Math.round((ts - window2.start) / 6e4)), bpm]);
+    }
+    points.sort((a, b) => a[0] - b[0]);
+    if (points.length <= max) return points;
+    const step = points.length / max;
+    return Array.from({ length: max }, (_, k) => points[Math.floor(k * step)]);
+  }
+  function daysNeedingHeart(state, activities, limit) {
+    const cardio = summarizeActivities(activities);
+    const habits = state.habits.filter((h) => h.garmin === "cardio" && !h.paused);
+    if (!habits.length) return [];
+    return Object.keys(cardio).filter((day) => cardio[day].window && cardio[day].cardioMinutes >= 1 && habits.some((h) => day >= h.createdAt && !state.entries[h.id]?.[day]?.hs?.length)).sort().reverse().slice(0, limit).map((day) => ({ day, window: cardio[day].window }));
   }
   function stepsByDay(steps) {
     const out = {};
@@ -1327,15 +1376,28 @@
     const changed = next ? { ...rest, garmin: next, updatedAt: now } : { ...rest, updatedAt: now };
     return { ...state, habits: state.habits.map((h) => h.id === id ? changed : h) };
   }
-  function valueFor(habit, source, day, cardio, steps) {
+  function valueFor(habit, source, day, cardio, steps, heart) {
     const amount = habit.type === "amount";
     if (source === "steps") return amount && steps[day] ? { v: steps[day] } : null;
-    const minutes = source === "cardio" ? cardio[day]?.cardioMinutes : cardio[day]?.strengthMinutes;
+    const sum = cardio[day];
+    const minutes = source === "cardio" ? sum?.cardioMinutes : sum?.strengthMinutes;
     if (!(minutes >= 1)) return null;
-    const c = source === "cardio" ? choiceFor(habit, cardio[day].kind) : "";
-    return { v: amount ? minutes : 1, ...c ? { c } : {} };
+    const found = { v: amount ? minutes : 1 };
+    if (source !== "cardio") return found;
+    const c = choiceFor(habit, sum.kind);
+    if (c) found.c = c;
+    if (sum.hr) found.hr = sum.hr;
+    if (sum.hm) found.hm = sum.hm;
+    if (sum.im || sum.iv) {
+      found.im = sum.im;
+      found.iv = sum.iv;
+    }
+    const series = heartSeries(heart?.[day], sum.window);
+    if (series.length >= 2) found.hs = series;
+    return found;
   }
-  function importGarmin(state, { activities, steps }, now = Date.now()) {
+  var shape = (entry) => JSON.stringify(Object.keys(entry).filter((k) => k !== "t").sort().map((k) => [k, entry[k]]));
+  function importGarmin(state, { activities, steps, heart }, now = Date.now()) {
     const cardio = summarizeActivities(activities);
     const stepDays = stepsByDay(steps);
     const days = [.../* @__PURE__ */ new Set([...Object.keys(cardio), ...Object.keys(stepDays)])].sort();
@@ -1347,11 +1409,15 @@
       let changed = false;
       for (const day of days) {
         if (day < habit.createdAt) continue;
-        const found = valueFor(habit, habit.garmin, day, cardio, stepDays);
+        const found = valueFor(habit, habit.garmin, day, cardio, stepDays, heart);
+        if (!found) continue;
         const old = mine[day];
-        if (!found || old && !old.g) continue;
-        if (old && old.v === found.v && (old.c ?? "") === (found.c ?? old.c ?? "")) continue;
-        mine[day] = { ...old, ...found, t: now, g: 1 };
+        const next = { ...found, t: now, g: 1 };
+        if (old?.n) next.n = old.n;
+        if (old?.c && !next.c) next.c = old.c;
+        if (old?.g && old.hs && !next.hs && habit.garmin === "cardio") next.hs = old.hs;
+        if (old && shape(old) === shape(next)) continue;
+        mine[day] = next;
         changed = true;
         written += 1;
       }
@@ -1440,6 +1506,84 @@
   }
   function noteCount(entries) {
     return Object.values(entries).filter((e) => e.n).length;
+  }
+  function amountDashboard(habit, entries, today2) {
+    const s = habit.schedule;
+    const daily = s.kind === "daily";
+    const perWeek = s.kind === "weekly" ? s.times : s.kind === "weekdays" ? s.days.length : 7;
+    const first = habit.createdAt;
+    const span = (from, to) => {
+      let total = 0;
+      let count = 0;
+      let hit = 0;
+      for (let d = from; d <= to; d = addDays(d, 1)) {
+        const v = entries[d]?.v ?? 0;
+        if (v > 0) {
+          total += v;
+          count += 1;
+        }
+        if (v >= habit.target) hit += 1;
+      }
+      return { total, count, hit };
+    };
+    const liveDays = (from, to) => Math.max(0, diffDays(from < first ? first : from, to > today2 ? today2 : to) + 1);
+    const thisMonday = weekStart(today2);
+    const weeks = [];
+    for (let i = 7; i >= 0; i--) {
+      const start = addDays(thisMonday, -7 * i);
+      const end = addDays(start, 6);
+      const { total, count } = span(start, end);
+      const days = liveDays(start, end);
+      weeks.push({ start, total, count, value: daily ? days ? total / days : 0 : total, current: i === 0 });
+    }
+    const last7 = span(addDays(today2, -6), today2);
+    const last30 = span(addDays(today2, -29), today2);
+    const prev30 = span(addDays(today2, -59), addDays(today2, -30));
+    const days7 = liveDays(addDays(today2, -6), today2);
+    const days30 = liveDays(addDays(today2, -29), today2);
+    const daysPrev = liveDays(addDays(today2, -59), addDays(today2, -30));
+    const avg30 = days30 ? last30.total / days30 : 0;
+    const avgPrev = daysPrev ? prev30.total / daysPrev : 0;
+    let best = null;
+    for (const [day, e] of Object.entries(entries)) if (e.v > 0 && (!best || e.v > best.value)) best = { day, value: e.v };
+    const full = weeks.filter((w) => !w.current && addDays(w.start, 6) >= first);
+    return {
+      daily,
+      any: Object.values(entries).some((e) => e.v > 0),
+      weeks,
+      weekTarget: daily ? habit.target : habit.target * perWeek,
+      avg7: days7 ? last7.total / days7 : 0,
+      avg30,
+      trend: avgPrev > 0 && daysPrev >= 14 ? Math.round((avg30 - avgPrev) / avgPrev * 100) : null,
+      hit30: last30.hit,
+      days30,
+      count30: last30.count,
+      perSession: last30.count ? last30.total / last30.count : 0,
+      thisWeek: weeks[7],
+      avgWeek: full.length ? full.reduce((sum, w) => sum + w.total, 0) / full.length : null,
+      best
+    };
+  }
+  function intensityWeeks(entries, today2) {
+    const thisMonday = weekStart(today2);
+    const weeks = [];
+    for (let i = 7; i >= 0; i--) {
+      const start = addDays(thisMonday, -7 * i);
+      let moderate = 0;
+      let vigorous = 0;
+      for (let d = start; d <= addDays(start, 6); d = addDays(d, 1)) {
+        moderate += entries[d]?.im ?? 0;
+        vigorous += entries[d]?.iv ?? 0;
+      }
+      weeks.push({ start, moderate, vigorous, total: moderate + 2 * vigorous, current: i === 0 });
+    }
+    return { any: Object.values(entries).some((e) => e.im > 0 || e.iv > 0), weeks };
+  }
+  function recentSessions(entries, limit = 5) {
+    return Object.keys(entries).filter((day) => entries[day].g && (entries[day].hr || entries[day].im || entries[day].iv)).sort().reverse().slice(0, limit).map((day) => {
+      const e = entries[day];
+      return { day, value: e.v, kind: e.c ?? "", hr: e.hr ?? 0, max: e.hm ?? 0, moderate: e.im ?? 0, vigorous: e.iv ?? 0, total: (e.im ?? 0) + 2 * (e.iv ?? 0), series: e.hs ?? [] };
+    });
   }
 
   // src/core/streaks.js
@@ -1547,7 +1691,7 @@
       return `<div><p>${esc(a.name)}<br><span class="hint">${shortDate(a.day)} · ${a.minutes} Min. · ${counts}</span></p></div>`;
     }).join("");
     const steps = preview.steps === null ? "noch keine" : number2(preview.steps);
-    return `<div class="card lines"><div><p>Schritte heute</p><p class="hint u-right">${steps}</p></div>${rows || '<div><p class="hint">In den letzten zwei Wochen keine Aktivitäten.</p></div>'}</div>`;
+    return `<div class="card lines"><div><p>Schritte heute</p><p class="hint u-right">${steps}</p></div>${rows || '<div><p class="hint">In den letzten zwei Monaten keine Aktivitäten.</p></div>'}</div>`;
   }
   function sourcesBlock(app2) {
     const habits = app2.data.habits.filter((h) => !h.paused);
@@ -1555,7 +1699,7 @@
     const rows = habits.map((h) => `<div><label for="gs-${h.id}">${esc(h.name)}</label>
 <select class="input" id="gs-${h.id}" data-change="garmin-source" data-id="${h.id}"><option value="">Nichts</option>${sourcesFor(h).map((s) => `<option value="${s}"${h.garmin === s ? " selected" : ""}>${GARMIN_SOURCES[s]}</option>`).join("")}</select></div>`).join("");
     return `<h3 class="label">Was wird übernommen?</h3><div class="card lines garmin-links">${rows}</div>
-<p class="hint u-inset">Was du von Hand einträgst, überschreibt der Abgleich nicht.</p>`;
+<p class="hint u-inset">Hat die Uhr für einen Tag Daten, gelten sie, auch wenn du schon etwas eingetragen hast. Notizen bleiben. Tage ohne Daten der Uhr bleiben unberührt.</p>`;
   }
   function garminBlock(app2) {
     const g = app2.garmin;
@@ -1581,7 +1725,8 @@ ${g.show ? `<p class="keytext">${esc(g.shownKey)}</p>` : ""}
 ${showButton}
 ${error}
 <button class="secondary" data-action="garmin-sync"${g.busy ? " disabled" : ""}>${g.busy ? "Gleiche ab …" : "Jetzt abgleichen"}</button>
-<p class="hint u-inset">Holt Aktivitäten und Schritte der letzten zwei Wochen. Das passiert auch von selbst, wenn du die App öffnest.</p>
+${g.heartNote ? `<p class="hint u-inset" role="status">${esc(g.heartNote)}</p>` : ""}
+<p class="hint u-inset">Holt Aktivitäten, Puls, Intensitätsminuten und Schritte der letzten zwei Monate. Das passiert auch von selbst, wenn du die App öffnest.</p>
 ${sourcesBlock(app2)}
 ${g.preview ? `<h3 class="label">Zuletzt von der Uhr</h3>${previewBlock(g.preview)}` : ""}
 <button class="textbtn danger" data-action="garmin-remove">Schlüssel von diesem Gerät entfernen</button></div>`;
@@ -1969,6 +2114,68 @@ ${todayDone ? `<button class="textbtn u-inset-s" data-action="note" data-id="${h
     const bars = rows.map((r) => `<div class="cbar"><p><b>${r.option ? esc(r.option) : "Ohne Angabe"}</b><span class="num">${r.count}×${amount ? ` · ${fmt(r.total)} ${esc(habit.unit)}` : ""}</span></p><div class="track" aria-hidden="true"><div style="width:${Math.round((amount ? r.total : r.count) / most * 100)}%"></div></div></div>`).join("");
     return `<div class="stack"><p class="label u-inset">Nach ${esc(habit.choice?.label ?? "Auswahl")} im ${monthName(month)}</p><div class="card cbars">${bars}</div></div>`;
   }
+  var compact = (n) => n >= 1e4 ? `${(Math.round(n / 100) / 10).toLocaleString("de-DE")}k` : fmt(Math.round(n));
+  var round = (n) => fmt(n >= 100 ? Math.round(n) : Math.round(n * 10) / 10);
+  function dashBlock(app2, habit, entries) {
+    if (habit.type !== "amount") return "";
+    const d = amountDashboard(habit, entries, app2.today);
+    if (!d.any) return "";
+    const unit = esc(habit.unit);
+    const tile = (value, label, sub = "") => `<div class="tile"><b class="num">${value}</b><span>${label}</span>${sub ? `<small>${sub}</small>` : ""}</div>`;
+    const trend = d.trend === null ? "" : `${d.trend > 0 ? "+" : ""}${d.trend} % zu den 30 Tagen davor`;
+    const bestTile = d.best ? tile(fmt(d.best.value), d.daily ? "Bester Tag" : "Längste Einheit", shortDate(d.best.day)) : "";
+    const tiles = d.daily ? [tile(round(d.avg7), "Ø pro Tag · 7 Tage"), tile(round(d.avg30), "Ø pro Tag · 30 Tage", trend), tile(`${d.hit30} <small>von ${d.days30}</small>`, "Ziel erreicht · 30 Tage"), bestTile] : [
+      tile(fmt(Math.round(d.thisWeek.total)), "Diese Woche", `${d.thisWeek.count} ${d.thisWeek.count === 1 ? "Einheit" : "Einheiten"} · Ziel ${fmt(d.weekTarget)}`),
+      tile(d.avgWeek === null ? "–" : round(d.avgWeek), "Ø pro Woche", "abgeschlossene Wochen"),
+      tile(d.count30 ? round(d.perSession) : "–", "Ø pro Einheit · 30 Tage", `${d.count30} ${d.count30 === 1 ? "Einheit" : "Einheiten"}`),
+      bestTile
+    ];
+    const top = Math.max(d.weekTarget, ...d.weeks.map((w) => w.value)) || 1;
+    const bars = d.weeks.map((w) => {
+      const height = Math.round(w.value / top * 100);
+      const met = w.value >= d.weekTarget;
+      return `<div class="wbar${w.current ? " current" : ""}${met ? " met" : ""}"><span class="num">${w.value > 0 ? compact(w.value) : ""}</span><div class="col"><i style="height:${w.value > 0 ? Math.max(height, 3) : 0}%"></i></div><small>${isoWeek(w.start)}</small></div>`;
+    }).join("");
+    const line = Math.round(d.weekTarget / top * 100);
+    const what = d.daily ? `Ø ${unit} pro Tag` : `${unit} pro Woche`;
+    const summary = d.weeks.map((w) => `KW ${isoWeek(w.start)}: ${round(w.value)}`).join(", ");
+    return `<div class="stack"><p class="label u-inset">Auswertung</p>
+<div class="tiles">${tiles.join("")}</div>
+<div class="card wchart"><p class="hint">Letzte 8 Wochen · ${what}</p>
+<div class="wbars" role="img" aria-label="${what} je Kalenderwoche. ${summary}. Ziel ${fmt(d.weekTarget)}."><div class="plot"><div class="goal" style="bottom:${line}%"></div></div>${bars}</div>
+<p class="hint wlegend"><span><i class="dash"></i>Ziel ${fmt(d.weekTarget)} ${d.daily ? "pro Tag" : "pro Woche"}</span><span>Zahlen unten: Kalenderwoche</span></p></div></div>`;
+  }
+  function heartLine(series, label) {
+    if (series.length < 2) return "";
+    const W = 300;
+    const H = 64;
+    const last = series[series.length - 1][0] || 1;
+    const low = Math.min(...series.map((p) => p[1]));
+    const high = Math.max(...series.map((p) => p[1]));
+    const y = (bpm) => high === low ? H / 2 : H - 4 - (bpm - low) / (high - low) * (H - 8);
+    const points = series.map(([m, bpm]) => `${(m / last * W).toFixed(1)},${y(bpm).toFixed(1)}`).join(" ");
+    return `<div class="hline"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${label}"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
+<p class="hint"><span>Puls ${low} bis ${high}</span><span>${last} Min.</span></p></div>`;
+  }
+  function garminBlock2(habit, entries, today2) {
+    const intensity = intensityWeeks(entries, today2);
+    const sessions = recentSessions(entries);
+    if (!intensity.any && !sessions.length) return "";
+    const top = Math.max(1, ...intensity.weeks.map((w) => w.total));
+    const bars = intensity.weeks.map((w) => `<div class="wbar${w.current ? " current" : ""}"><span class="num">${w.total || ""}</span><div class="col stackcol"><i class="double" style="height:${2 * w.vigorous / top * 100}%"></i><i class="single" style="height:${w.moderate / top * 100}%"></i></div><small>${isoWeek(w.start)}</small></div>`).join("");
+    const rows = [...intensity.weeks].reverse().map((w) => `<tr${w.current ? ' class="current"' : ""}><th scope="row">KW ${isoWeek(w.start)}</th><td>${w.moderate}</td><td>${w.vigorous} <small>× 2 = ${2 * w.vigorous}</small></td><td><b>${w.total}</b></td></tr>`).join("");
+    const chart = !intensity.any ? "" : `<div class="stack"><p class="label u-inset">Intensitätsminuten</p>
+<div class="card wchart"><p class="hint">Letzte 8 Wochen · gesamt pro Woche</p>
+<div class="wbars" role="img" aria-label="Intensitätsminuten je Kalenderwoche. ${intensity.weeks.map((w) => `KW ${isoWeek(w.start)}: ${w.total}`).join(", ")}.">${bars}</div>
+<p class="hint wlegend"><span><i class="sw single"></i>einfach (moderat)</span><span><i class="sw double"></i>doppelt (intensiv × 2)</span></p>
+<table class="itable"><thead><tr><th scope="col">Woche</th><th scope="col">Einfach</th><th scope="col">Intensiv</th><th scope="col">Gesamt</th></tr></thead><tbody>${rows}</tbody></table>
+<p class="hint">Aus den Ausdauer-Einheiten der Uhr. Intensive Minuten zählen doppelt, wie bei Garmin.</p></div></div>`;
+    const list3 = !sessions.length ? "" : `<div class="stack"><p class="label u-inset">Letzte Einheiten</p><div class="card sessions">${sessions.map((s) => `<div class="sess">
+<p class="sess-head"><b>${shortDate(s.day)}</b><span>${s.kind ? `${esc(s.kind)} · ` : ""}${habit.type === "amount" ? `${fmt(s.value)} ${esc(habit.unit)}` : "erledigt"}</span></p>
+<div class="facts"><div><b class="num">${s.hr || "–"}</b><span>Ø Puls</span></div><div><b class="num">${s.max || "–"}</b><span>Spitzenpuls</span></div><div><b class="num">${s.total}</b><span>Intensitätsmin.</span><small>${s.moderate} einfach · ${s.vigorous} doppelt</small></div></div>
+${heartLine(s.series, `Pulsverlauf am ${shortDate(s.day)}`)}</div>`).join("")}</div></div>`;
+    return chart + list3;
+  }
   function gewohnheit(app2, id) {
     const habit = getHabit(app2.data, id);
     if (!habit) {
@@ -1996,6 +2203,8 @@ ${sprintCard(app2, habit, entries)}
 ${facts.length ? `<p class="hint u-subline">${facts.join(", ")}.</p>` : ""}
 ${calendar(app2, habit, entries)}
 ${heat(app2, habit, entries)}
+${dashBlock(app2, habit, entries)}
+${garminBlock2(habit, entries, app2.today)}
 ${choiceBlock(app2, habit, entries)}
 <div class="stack">
 <div class="seg"><button data-action="tab" data-tab="sprints" aria-pressed="${tab === "sprints"}">Sprints · ${sprintsOf(habit).length}</button><button data-action="tab" data-tab="notizen" aria-pressed="${tab === "notizen"}">Notizen · ${noteCount(entries)}</button></div>
@@ -2421,13 +2630,38 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       throw new GarminError("server", response.status);
     }
   }
-  async function fetchRange(token, start, end, base = GARMIN_BASE, fetcher = fetch) {
-    const query = new URLSearchParams({ start: "0", limit: "100", startDate: start, endDate: end });
-    const [activities, steps] = await Promise.all([
-      read(base, `/activitylist-service/activities/search/activities?${query}`, token, fetcher),
-      read(base, `/usersummary-service/stats/steps/daily/${start}/${end}`, token, fetcher)
+  var PAGE = 100;
+  var MAX_PAGES = 5;
+  var STEP_DAYS = 28;
+  async function allActivities(base, token, start, end, fetcher) {
+    const all = [];
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const query = new URLSearchParams({ start: String(page * PAGE), limit: String(PAGE), startDate: start, endDate: end });
+      const list3 = await read(base, `/activitylist-service/activities/search/activities?${query}`, token, fetcher);
+      if (!Array.isArray(list3)) break;
+      all.push(...list3);
+      if (list3.length < PAGE) break;
+    }
+    return all;
+  }
+  function dayWindows(start, end, size, shift) {
+    const windows = [];
+    for (let from = start; from <= end; from = shift(from, size)) {
+      const to = shift(from, size - 1);
+      windows.push([from, to < end ? to : end]);
+    }
+    return windows;
+  }
+  async function fetchRange(token, start, end, shift, base = GARMIN_BASE, fetcher = fetch) {
+    const [activities, ...steps] = await Promise.all([
+      allActivities(base, token, start, end, fetcher),
+      ...dayWindows(start, end, STEP_DAYS, shift).map(([from, to]) => read(base, `/usersummary-service/stats/steps/daily/${from}/${to}`, token, fetcher))
     ]);
-    return { activities: Array.isArray(activities) ? activities : [], steps: Array.isArray(steps) ? steps : [] };
+    return { activities, steps: steps.flatMap((list3) => Array.isArray(list3) ? list3 : []) };
+  }
+  async function fetchHeart(token, day, base = GARMIN_BASE, fetcher = fetch) {
+    const data2 = await read(base, `/wellness-service/wellness/dailyHeartRate?${new URLSearchParams({ date: day })}`, token, fetcher);
+    return Array.isArray(data2?.heartRateValues) ? data2.heartRateValues : [];
   }
   function cleanRelay(text) {
     const value = String(text ?? "").trim().replace(/\/+$/, "");
@@ -2438,7 +2672,8 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
   // src/ui/garmin-actions.js
   var STORE_KEY = "habit-tracker.garmin";
   var AUTO_EVERY_MS = 30 * 6e4;
-  var DAYS_BACK = 13;
+  var DAYS_BACK = 61;
+  var HEART_PER_SYNC = 12;
   var MESSAGES = {
     blocked: "Garmin ist von hier nicht erreichbar. Entweder fehlt die Verbindung zum Netz, oder Garmin lässt Abfragen aus dem Browser nicht zu.",
     key: "Garmin hat den Schlüssel abgelehnt. Prüfe, ob er vollständig ist und noch gilt.",
@@ -2455,7 +2690,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
   }
   function createGarminController({ app: app2, apply: apply2, render: render2, showSnack: showSnack2, storage, available }) {
     let saved = available ? readSaved(storage) : null;
-    const status = { available, connected: Boolean(saved), busy: false, error: "", last: saved?.last ?? 0, preview: null, written: null, draft: "", show: false, shownKey: "", relay: saved?.relay ?? "" };
+    const status = { available, connected: Boolean(saved), busy: false, error: "", last: saved?.last ?? 0, preview: null, written: null, draft: "", show: false, shownKey: "", relay: saved?.relay ?? "", heartNote: "" };
     app2.garmin = status;
     function persist() {
       try {
@@ -2486,16 +2721,27 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
         const base = relay || GARMIN_BASE;
         const fresh = saved?.key === useKey && tokenFresh(saved) ? saved : await requestToken(useKey, base);
         saved = { key: useKey, relay, token: fresh.token, exp: fresh.exp, last: saved?.last ?? 0 };
-        const data2 = await fetchRange(saved.token, addDays(app2.today, -DAYS_BACK), app2.today, base);
+        const data2 = await fetchRange(saved.token, addDays(app2.today, -DAYS_BACK), app2.today, addDays, base);
         saved.last = Date.now();
         persist();
         Object.assign(status, { connected: true, last: saved.last, preview: preview(data2), draft: "", show: false, shownKey: "" });
         if (first && !app2.data.habits.some((h) => h.garmin)) {
           apply2((state) => state.habits.reduce((s, h) => suggestSource(h) ? setGarminSource(s, h.id, suggestSource(h)) : s, state));
         }
+        const need = daysNeedingHeart(app2.data, data2.activities, HEART_PER_SYNC);
+        const heart = {};
+        let heartFailed = 0;
+        await Promise.all(need.map(async ({ day }) => {
+          try {
+            heart[day] = await fetchHeart(saved.token, day, base);
+          } catch (error) {
+            heartFailed = error?.status || 1;
+          }
+        }));
+        status.heartNote = heartFailed === 404 && relay ? "Der Pulsverlauf braucht die neue Fassung der Zwischenstation." : heartFailed ? "Der Pulsverlauf konnte nicht für alle Tage geladen werden." : need.length === HEART_PER_SYNC ? "Weitere Pulsverläufe folgen beim nächsten Abgleich." : "";
         let written = 0;
         apply2((state) => {
-          const result = importGarmin(state, data2);
+          const result = importGarmin(state, { ...data2, heart });
           written = result.written;
           return result.state;
         });
@@ -2833,7 +3079,7 @@ ${lastText || last?.note ? `<p class="last">Letztes Mal${last.day ? `, ${dayOfMo
       if (!isSuper) return `<section class="card group${isNew ? " newcard" : ""}">${badge}${head}${rows.map((r) => setRow(app2, r.set, r.index, false)).join("")}${adders}</section>`;
       const rounds = [];
       for (const r of rows) (rounds[_a = r.set.n] ?? (rounds[_a] = [])).push(r);
-      const boxes = rounds.filter(Boolean).map((round) => `<div class="round"><p class="round-label">Runde ${round[0].set.n}</p>${round.map((r) => setRow(app2, r.set, r.index, true)).join("")}</div>`).join("");
+      const boxes = rounds.filter(Boolean).map((round2) => `<div class="round"><p class="round-label">Runde ${round2[0].set.n}</p>${round2.map((r) => setRow(app2, r.set, r.index, true)).join("")}</div>`).join("");
       return `<section class="card group supercard">${badge}<p class="super">Supersatz · ${ids.length} Übungen im Wechsel</p>${head}${boxes}${adders}</section>`;
     }).join("");
     const empty = session.sets.length ? "" : '<p class="hint pad">In diesem Training ist keine Übung mehr. Füg eine hinzu oder brich das Training ab.</p>';
@@ -3304,7 +3550,7 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
   function weekView(app2) {
     const { data: data2, today: today2 } = app2;
     const days = weekDays(app2.ui.week);
-    const head = days.map((d, i) => `<div class="dayhead${d === today2 ? " today" : ""}"><span>${WD_SHORT[i]}</span><b>${dayOfMonth(d)}</b></div>`).join("");
+    const head = days.map((d, i) => `<button class="dayhead${d === today2 ? " today" : ""}" data-action="jump-day" data-day="${d}" aria-label="${longDate(d)} öffnen"><span>${WD_SHORT[i]}</span><b>${dayOfMonth(d)}</b></button>`).join("");
     const rows = active2(app2).map((h) => {
       const entries = entriesOf(data2, h.id);
       const meta = weeklyOn(h, days[0]) ? `${weekDoneCount(h, entries, days[0])} von ${scheduleOn(h, days[0]).times} in der Woche` : streakText(h, entries, today2);
@@ -3320,7 +3566,7 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
       return `<span class="num${s.complete ? " full" : ""}">${s.done}/${s.due}</span>`;
     }).join("");
     return `<div class="week"><div class="grid7">${head}</div>${rows}
-<div class="totals"><div class="grid7">${totals}</div><p class="hint">Tägliche Gewohnheiten je Tag. Wochenziele zählen in ihrer Zeile.</p></div></div>`;
+<div class="totals"><div class="grid7">${totals}</div><p class="hint">Tägliche Gewohnheiten je Tag. Wochenziele zählen in ihrer Zeile. Tipp auf einen Tag oben, um ihn unter „Heute“ zu öffnen.</p></div></div>`;
   }
   function monthView(app2) {
     const { data: data2, today: today2 } = app2;
@@ -3337,13 +3583,14 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
       } else if (s.due && s.done / s.due >= 0.5) cls = "partial";
       else if (s.due && d < today2) cls = "missed";
       const label = d > today2 ? "kommt noch" : s.due ? `${s.done} von ${s.due} erledigt` : "nichts fällig";
-      return `<div class="calcell ${cls}${d === today2 ? " is-today" : ""}" aria-label="${dayOfMonth(d)}. ${monthName(d)}: ${label}">${dayOfMonth(d)}</div>`;
+      return `<button class="calcell ${cls}${d === today2 ? " is-today" : ""}" data-action="jump-day" data-day="${d}" aria-label="${dayOfMonth(d)}. ${monthName(d)}: ${label}. Öffnen">${dayOfMonth(d)}</button>`;
     }).join("");
     const lines2 = active2(app2).map((h) => `<div><p>${esc(h.name)}</p><p class="num">${monthText(h, entriesOf(data2, h.id), month, today2)}</p></div>`).join("");
     return `<div class="cal">
 <div class="grid7">${WD_SHORT.map((w) => `<span class="wd">${w}</span>`).join("")}</div>
 <div class="grid7">${cells}</div>
 <div class="legend"><span><i class="done"></i>Komplett</span><span><i class="partial"></i>Teilweise</span><span><i class="missed"></i>Unter der Hälfte</span></div>
+<p class="hint">Tipp auf einen Tag, um ihn unter „Heute“ zu öffnen.</p>
 </div>
 <div class="stack u-mt">
 <div class="u-between"><h2 class="label u-flush">Im ${monthName(month)}</h2><p class="hint">${complete === 1 ? "1 kompletter Tag" : `${complete} komplette Tage`}</p></div>
@@ -3681,6 +3928,13 @@ ${bannerHtml()}
       app.ui.pickMode = el.dataset.mode;
       app.ui.pickMonth = app.ui.day;
       render();
+    },
+    // Aus der Übersicht zu einem Tag springen: Er wird unter "Heute" geöffnet, in derselben Ansicht (Woche oder Monat).
+    "jump-day": (el) => {
+      app.ui.day = el.dataset.day;
+      app.ui.pickMonth = el.dataset.day;
+      app.ui.pickMode = app.ui.mode;
+      go({ name: "heute" });
     },
     "pick-today": () => {
       app.ui.day = app.today;

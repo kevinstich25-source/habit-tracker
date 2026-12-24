@@ -362,6 +362,64 @@ textarea.keybox { min-height: 230px; resize: vertical; font-family: ui-monospace
 .keytext { padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; font-family: ui-monospace, monospace; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; word-break: break-all; user-select: all; }
 .keyline { overflow-wrap: anywhere; }
 
+/* Übersicht: Tage sind antippbar und öffnen den Tag unter "Heute" */
+button.dayhead, button.calcell { cursor: pointer; }
+button.calcell { width: 100%; }
+
+/* Auswertung einer Mengen-Gewohnheit: Kacheln und Wochenbalken */
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tile b { font-family: var(--display); font-size: 24px; line-height: 30px; font-weight: 600; white-space: nowrap; }
+.tile b small { font-family: var(--text); font-size: 14px; font-weight: 500; }
+.tile span { font-size: 13px; line-height: 18px; color: var(--ink-2); }
+.tile > small { font-size: 12px; line-height: 16px; color: var(--ink-2); }
+.wchart { padding: 14px 14px 12px; gap: 10px; }
+.wchart > * + * { border-top: 0; }
+.wbars { position: relative; display: flex; align-items: stretch; gap: 6px; height: 170px; padding-top: 0; }
+.wbar { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.wbar > span { font-size: 11px; line-height: 14px; height: 14px; color: var(--ink-2); white-space: nowrap; }
+.wbar .col { flex: 1 1 auto; width: 100%; display: flex; align-items: flex-end; }
+.wbar i { display: block; width: 100%; border-radius: 5px 5px 2px 2px; background: var(--partial); }
+.wbar.met i { background: var(--accent); }
+.wbar.current i { opacity: 0.6; }
+.wbar > small { font-size: 11px; line-height: 14px; height: 14px; color: var(--ink-2); }
+.wbar.current > small { color: var(--ink); font-weight: 700; }
+/* Die Ziellinie liegt im Bereich der Balken: oben 18px Zahl, unten 18px Kalenderwoche. */
+.wbars .plot { position: absolute; left: 0; right: 0; top: 18px; bottom: 18px; pointer-events: none; }
+.wbars .goal { position: absolute; left: 0; right: 0; height: 0; border-top: 1.5px dashed var(--ink-2); }
+.wlegend { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.wlegend i.dash { display: inline-block; width: 16px; border-top: 1.5px dashed var(--ink-2); vertical-align: middle; margin-right: 6px; }
+
+/* Intensitätsminuten: gestapelte Balken, Tabelle; letzte Einheiten mit Puls */
+.wbar .stackcol { flex-direction: column; justify-content: flex-end; align-items: stretch; }
+.wbar .stackcol i { border-radius: 0; opacity: 1; }
+.wbar .stackcol i:first-child { border-radius: 5px 5px 0 0; }
+.wbar .stackcol i.single { background: var(--partial); border-radius: 0 0 2px 2px; }
+.wbar .stackcol i.double { background: var(--accent); }
+.wbar.current .stackcol i { opacity: 0.6; }
+.wlegend i.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.wlegend i.sw.single { background: var(--partial); }
+.wlegend i.sw.double { background: var(--accent); }
+.itable { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; }
+.itable th, .itable td { padding: 6px 4px; text-align: right; border-top: 1px solid var(--line); font-weight: 400; }
+.itable thead th { border-top: 0; font-size: 12px; color: var(--ink-2); }
+.itable th:first-child { text-align: left; }
+.itable td small { color: var(--ink-2); font-size: 12px; }
+.itable tr.current th { font-weight: 700; }
+.sessions { padding: 0; }
+.sess { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.sess-head b { white-space: nowrap; }
+.sess-head { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; line-height: 20px; }
+.sess-head span { color: var(--ink-2); text-align: right; overflow-wrap: anywhere; }
+.facts { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 10px; }
+.facts > div { display: flex; flex-direction: column; min-width: 0; }
+.facts b { font-family: var(--display); font-size: 22px; line-height: 28px; font-weight: 600; }
+.facts span { font-size: 12px; line-height: 16px; color: var(--ink-2); }
+.facts small { font-size: 11px; line-height: 15px; color: var(--ink-2); }
+.hline { color: var(--accent); }
+.hline svg { display: block; width: 100%; height: 64px; }
+.hline p { display: flex; justify-content: space-between; margin-top: 2px; }
+
 /* Bereich Training und Wissen. Farben, Abstände und Grundbausteine kommen aus styles.css. */
 
 /* Kleine Abwandlungen vorhandener Bausteine */

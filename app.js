@@ -329,8 +329,8 @@
     return weekDays(day).filter((d) => doneOn(habit, entries, d)).length;
   }
   function weeklyMet(habit, entries, day) {
-    const times = scheduleOn(habit, day).times ?? habit.schedule.times ?? 1;
-    return weekDoneCount(habit, entries, day) >= times;
+    const times2 = scheduleOn(habit, day).times ?? habit.schedule.times ?? 1;
+    return weekDoneCount(habit, entries, day) >= times2;
   }
   function showOn(habit, entries, day) {
     if (habit.paused) return false;
@@ -883,6 +883,416 @@
     }
   }
 
+  // src/core/stats.js
+  function countDue(habit, entries, days, today2) {
+    const start = firstDay(habit, entries);
+    let due = 0;
+    let done = 0;
+    for (const day of days) {
+      if (day < start || day > today2 || !isFixedDue(habit, day)) continue;
+      const ok = doneOn(habit, entries, day);
+      if (ok) done += 1;
+      if (ok || day !== today2) due += 1;
+    }
+    return { done, due };
+  }
+  function monthSummary(habit, entries, month, today2) {
+    const days = monthDays(month);
+    if (isWeekly(habit)) return { done: days.filter((d) => d <= today2 && doneOn(habit, entries, d)).length, due: null };
+    return countDue(habit, entries, days, today2);
+  }
+  function rate30(habit, entries, today2) {
+    if (isWeekly(habit)) return null;
+    const days = Array.from({ length: 30 }, (_, i) => addDays(today2, -i));
+    const { done, due } = countDue(habit, entries, days, today2);
+    return due ? Math.round(done / due * 100) : null;
+  }
+  function average30(habit, entries, today2) {
+    const start = firstDay(habit, entries);
+    const days = Array.from({ length: 30 }, (_, i) => addDays(today2, -i)).filter((d) => d >= start);
+    if (!days.length) return null;
+    return days.reduce((sum, d) => sum + valueOn(entries, d), 0) / days.length;
+  }
+  function dayStatus(state, day) {
+    let due = 0;
+    let done = 0;
+    for (const habit of state.habits) {
+      const entries = entriesOf(state, habit.id);
+      if (habit.paused || day < firstDay(habit, entries) || !isFixedDue(habit, day)) continue;
+      due += 1;
+      if (doneOn(habit, entries, day)) done += 1;
+    }
+    return { due, done, complete: due > 0 && done === due };
+  }
+  function todayList(state, day) {
+    const shown = state.habits.filter((h) => showOn(h, entriesOf(state, h.id), day));
+    const done = shown.filter((h) => doneOn(h, entriesOf(state, h.id), day));
+    return { open: shown.filter((h) => !done.includes(h)), done, total: shown.length };
+  }
+  function sprintStats(habit, entries, sprint, today2) {
+    const end = sprintEnd(sprint);
+    const total = diffDays(sprint.start, end) + 1;
+    const state = today2 < sprint.start ? "planned" : today2 > end || sprint.endedAt ? "ended" : "running";
+    let done = 0;
+    let elapsed = 0;
+    for (let day = sprint.start; day <= end && day <= today2; day = addDays(day, 1)) {
+      const ok = doneOn(habit, entries, day);
+      if (ok) done += 1;
+      if (isFixedDue(habit, day) && (ok || day !== today2)) elapsed += 1;
+    }
+    const dayNo = Math.max(1, Math.min(total, diffDays(sprint.start, today2) + 1));
+    const countable = (sprintSchedule(sprint) ?? habit.schedule).kind !== "weekly";
+    return { state, total, dayNo, done, elapsed: countable ? elapsed : null, end };
+  }
+  function notesIn(entries, month) {
+    const prefix = month.slice(0, 7);
+    return Object.entries(entries).filter(([day, e]) => day.startsWith(prefix) && e.n).sort(([a], [b]) => a < b ? 1 : -1).map(([day, e]) => ({ day, value: e.v, text: e.n, choice: e.c ?? "" }));
+  }
+  function choiceSummary(entries, month) {
+    const prefix = month.slice(0, 7);
+    const groups = /* @__PURE__ */ new Map();
+    for (const [day, e] of Object.entries(entries)) {
+      if (!day.startsWith(prefix)) continue;
+      const g = groups.get(e.c ?? "") ?? { option: e.c ?? "", count: 0, total: 0 };
+      g.count += 1;
+      g.total += e.v;
+      groups.set(g.option, g);
+    }
+    const rows = [...groups.values()].sort((a, b) => (a.option === "") - (b.option === "") || b.total - a.total || b.count - a.count);
+    return rows.some((r) => r.option !== "") ? rows : [];
+  }
+  function noteCount(entries) {
+    return Object.values(entries).filter((e) => e.n).length;
+  }
+  function lifeStart(habit, entries) {
+    let first = habit.createdAt;
+    for (const day of Object.keys(entries)) if (day < first && entries[day].v > 0) first = day;
+    return first;
+  }
+  function amountDashboard(habit, entries, today2) {
+    const s = habit.schedule;
+    const daily = s.kind === "daily";
+    const perWeek2 = s.kind === "weekly" ? s.times : s.kind === "weekdays" ? s.days.length : 7;
+    const first = lifeStart(habit, entries);
+    const span = (from, to) => {
+      let total = 0;
+      let count = 0;
+      let hit = 0;
+      for (let d = from; d <= to; d = addDays(d, 1)) {
+        const v = entries[d]?.v ?? 0;
+        if (v > 0) {
+          total += v;
+          count += 1;
+        }
+        if (v >= habit.target) hit += 1;
+      }
+      return { total, count, hit };
+    };
+    const liveDays = (from, to) => Math.max(0, diffDays(from < first ? first : from, to > today2 ? today2 : to) + 1);
+    const thisMonday = weekStart(today2);
+    const weeks = [];
+    for (let i = 7; i >= 0; i--) {
+      const start = addDays(thisMonday, -7 * i);
+      const end = addDays(start, 6);
+      const { total, count } = span(start, end);
+      const days = liveDays(start, end);
+      weeks.push({ start, total, count, value: daily ? days ? total / days : 0 : total, current: i === 0 });
+    }
+    const last7 = span(addDays(today2, -6), today2);
+    const last30 = span(addDays(today2, -29), today2);
+    const prev30 = span(addDays(today2, -59), addDays(today2, -30));
+    const days7 = liveDays(addDays(today2, -6), today2);
+    const days30 = liveDays(addDays(today2, -29), today2);
+    const daysPrev = liveDays(addDays(today2, -59), addDays(today2, -30));
+    const avg30 = days30 ? last30.total / days30 : 0;
+    const avgPrev = daysPrev ? prev30.total / daysPrev : 0;
+    let best = null;
+    for (const [day, e] of Object.entries(entries)) if (e.v > 0 && (!best || e.v > best.value)) best = { day, value: e.v };
+    const full = weeks.filter((w) => !w.current && addDays(w.start, 6) >= first);
+    return {
+      daily,
+      any: Object.values(entries).some((e) => e.v > 0),
+      weeks,
+      weekTarget: daily ? habit.target : habit.target * perWeek2,
+      avg7: days7 ? last7.total / days7 : 0,
+      avg30,
+      trend: avgPrev > 0 && daysPrev >= 14 ? Math.round((avg30 - avgPrev) / avgPrev * 100) : null,
+      hit30: last30.hit,
+      days30,
+      count30: last30.count,
+      perSession: last30.count ? last30.total / last30.count : 0,
+      thisWeek: weeks[7],
+      avgWeek: full.length ? full.reduce((sum, w) => sum + w.total, 0) / full.length : null,
+      best
+    };
+  }
+  function intensityWeeks(entries, today2) {
+    const thisMonday = weekStart(today2);
+    const weeks = [];
+    for (let i = 7; i >= 0; i--) {
+      const start = addDays(thisMonday, -7 * i);
+      let moderate = 0;
+      let vigorous = 0;
+      for (let d = start; d <= addDays(start, 6); d = addDays(d, 1)) {
+        moderate += entries[d]?.im ?? 0;
+        vigorous += entries[d]?.iv ?? 0;
+      }
+      weeks.push({ start, moderate, vigorous, total: moderate + 2 * vigorous, current: i === 0 });
+    }
+    return { any: Object.values(entries).some((e) => e.im > 0 || e.iv > 0), weeks };
+  }
+  function recentSessions(entries, limit = 5) {
+    return Object.keys(entries).filter((day) => entries[day].g && (entries[day].hr || entries[day].im || entries[day].iv)).sort().reverse().slice(0, limit).map((day) => {
+      const e = entries[day];
+      return { day, value: e.v, kind: e.c ?? "", hr: e.hr ?? 0, max: e.hm ?? 0, moderate: e.im ?? 0, vigorous: e.iv ?? 0, total: (e.im ?? 0) + 2 * (e.iv ?? 0), series: e.hs ?? [] };
+    });
+  }
+  function dashboardHabits(state) {
+    const live = state.habits.filter((h) => !h.paused);
+    const pick = (source, pattern, amountOnly = false) => live.find((h) => h.garmin === source) ?? live.find((h) => pattern.test(h.name) && (!amountOnly || h.type === "amount")) ?? null;
+    return { steps: pick("steps", /schritt|steps/i, true), cardio: pick("cardio", /ausdauer|cardio/i), strength: pick("strength", /kraft|strength/i) };
+  }
+  function periodSummary(habit, entries, from, to) {
+    const first = lifeStart(habit, entries);
+    const start = from < first ? first : from;
+    const out = { days: Math.max(0, diffDays(start, to) + 1), total: 0, count: 0, hit: 0, best: null, last: null, hr: 0, max: 0, moderate: 0, vigorous: 0 };
+    let hrSum = 0;
+    let hrWeight = 0;
+    for (let d = start; d <= to; d = addDays(d, 1)) {
+      const e = entries[d];
+      if (!(e?.v > 0)) continue;
+      out.total += e.v;
+      out.count += 1;
+      out.last = d;
+      if (e.v >= habit.target) out.hit += 1;
+      if (!out.best || e.v > out.best.value) out.best = { day: d, value: e.v };
+      if (e.hr) {
+        hrSum += e.hr * e.v;
+        hrWeight += e.v;
+      }
+      out.max = Math.max(out.max, e.hm ?? 0);
+      out.moderate += e.im ?? 0;
+      out.vigorous += e.iv ?? 0;
+    }
+    out.hr = hrWeight ? Math.round(hrSum / hrWeight) : 0;
+    out.intensity = out.moderate + 2 * out.vigorous;
+    return out;
+  }
+  function weekCounts(entries, today2) {
+    const thisMonday = weekStart(today2);
+    const weeks = [];
+    for (let i = 7; i >= 0; i--) {
+      const start = addDays(thisMonday, -7 * i);
+      let count = 0;
+      for (let d = start; d <= addDays(start, 6); d = addDays(d, 1)) if (entries[d]?.v > 0) count += 1;
+      weeks.push({ start, value: count, current: i === 0 });
+    }
+    return weeks;
+  }
+
+  // src/core/streaks.js
+  function currentDays(habit, entries, today2) {
+    const start = firstDay(habit, entries);
+    let n = 0;
+    for (let day = today2; day >= start; day = addDays(day, -1)) {
+      if (!isFixedDue(habit, day)) continue;
+      if (doneOn(habit, entries, day)) n += 1;
+      else if (day !== today2) break;
+    }
+    return n;
+  }
+  function longestDays(habit, entries, today2) {
+    let best = 0;
+    let run = 0;
+    for (let day = firstDay(habit, entries); day <= today2; day = addDays(day, 1)) {
+      if (!isFixedDue(habit, day)) continue;
+      if (doneOn(habit, entries, day)) run += 1;
+      else if (day !== today2) run = 0;
+      best = Math.max(best, run);
+    }
+    return best;
+  }
+  function currentWeeks(habit, entries, today2) {
+    const start = weekStart(firstDay(habit, entries));
+    const thisWeek = weekStart(today2);
+    let n = 0;
+    for (let week = thisWeek; week >= start; week = addDays(week, -7)) {
+      if (weeklyMet(habit, entries, week)) n += 1;
+      else if (week !== thisWeek) break;
+    }
+    return n;
+  }
+  function longestWeeks(habit, entries, today2) {
+    const thisWeek = weekStart(today2);
+    let best = 0;
+    let run = 0;
+    for (let week = weekStart(firstDay(habit, entries)); week <= thisWeek; week = addDays(week, 7)) {
+      if (weeklyMet(habit, entries, week)) run += 1;
+      else if (week !== thisWeek) run = 0;
+      best = Math.max(best, run);
+    }
+    return best;
+  }
+  function streakUnit(habit, n) {
+    if (isWeekly(habit)) return n === 1 ? "Woche" : "Wochen";
+    return n === 1 ? "Tag" : "Tage";
+  }
+  function currentStreak(habit, entries, today2) {
+    return isWeekly(habit) ? currentWeeks(habit, entries, today2) : currentDays(habit, entries, today2);
+  }
+  function longestStreak(habit, entries, today2) {
+    return isWeekly(habit) ? longestWeeks(habit, entries, today2) : longestDays(habit, entries, today2);
+  }
+
+  // src/ui/text.js
+  var esc = escapeHtml;
+  var fmt = formatNumber;
+  function amountText(habit, entries, day) {
+    return `${fmt(valueOn(entries, day))} von ${fmt(targetOn(habit, day))} ${esc(habit.unit)}`;
+  }
+  function streakText(habit, entries, today2) {
+    const n = currentStreak(habit, entries, today2);
+    return n > 0 ? `Serie ${n} ${streakUnit(habit, n)}` : "";
+  }
+  function monthText(habit, entries, month, today2) {
+    const { done, due } = monthSummary(habit, entries, month, today2);
+    if (due === null) return `${done} Mal`;
+    return `${done} von ${due}`;
+  }
+  function metaTail(habit, entries, day, today2 = day) {
+    const parts = [];
+    const sprint = activeSprint(habit, day);
+    if (weeklyOn(habit, day)) parts.push(`${weekDoneCount(habit, entries, day)} von ${scheduleOn(habit, day).times} ${day === today2 ? "diese" : "in der"} Woche`);
+    else if (habit.type !== "amount" && !sprint) parts.push(scheduleLabel(habit));
+    const streak = day === today2 ? streakText(habit, entries, today2) : "";
+    if (sprint) {
+      const st = sprintStats(habit, entries, sprint, day);
+      parts.push(`Sprint, Tag ${st.dayNo} von ${st.total}`);
+    } else if (streak) parts.push(streak);
+    else if (!isWeekly(habit) && day === today2) {
+      const { done, due } = monthSummary(habit, entries, today2, today2);
+      if (due > 0) parts.push(`${done} von ${due} im ${monthName(today2)}`);
+    }
+    return parts.join(" · ");
+  }
+  function sprintRhythm(habit, sprint) {
+    const s = sprintSchedule(sprint);
+    if (!s) return scheduleLabel(habit);
+    return s.kind === "daily" ? "jeden Tag" : scheduleText(s);
+  }
+  function sprintLabel(habit, sprint) {
+    const parts = [`${sprint.days} ${sprint.days === 1 ? "Tag" : "Tage"}`, sprintRhythm(habit, sprint)];
+    if (habit.type === "amount") parts.push(`${fmt(sprint.target)} ${esc(habit.unit)}`);
+    return parts.join(" · ");
+  }
+
+  // src/ui/charts.js
+  var compact = (n) => n >= 1e4 ? `${(Math.round(n / 100) / 10).toLocaleString("de-DE")}k` : fmt(n >= 100 ? Math.round(n) : Math.round(n * 10) / 10);
+  var round = (n) => fmt(n >= 100 ? Math.round(n) : Math.round(n * 10) / 10);
+  function weekChart({ weeks, target = 0, what, goalText = "" }) {
+    const top = Math.max(target, ...weeks.map((w) => w.value)) || 1;
+    const bars = weeks.map((w) => {
+      const height = Math.round(w.value / top * 100);
+      const met = target > 0 && w.value >= target;
+      return `<div class="wbar${w.current ? " current" : ""}${met ? " met" : ""}"><span class="num">${w.value > 0 ? compact(w.value) : ""}</span><div class="col"><i style="height:${w.value > 0 ? Math.max(height, 3) : 0}%"></i></div><small>${isoWeek(w.start)}</small></div>`;
+    }).join("");
+    const summary = weeks.map((w) => `KW ${isoWeek(w.start)}: ${round(w.value)}`).join(", ");
+    const goal = target > 0 ? `<div class="plot"><div class="goal" style="bottom:${Math.round(target / top * 100)}%"></div></div>` : "";
+    return `<div class="card wchart"><p class="hint">Letzte 8 Wochen · ${what}</p>
+<div class="wbars" role="img" aria-label="${what} je Kalenderwoche. ${summary}.${goalText ? ` ${goalText}.` : ""}">${goal}${bars}</div>
+<p class="hint wlegend">${goalText ? `<span><i class="dash"></i>${goalText}</span>` : ""}<span>Zahlen unten: Kalenderwoche</span></p></div>`;
+  }
+  function intensityChart(weeks) {
+    const top = Math.max(1, ...weeks.map((w) => w.total));
+    const bars = weeks.map((w) => `<div class="wbar${w.current ? " current" : ""}"><span class="num">${w.total || ""}</span><div class="col stackcol"><i class="double" style="height:${2 * w.vigorous / top * 100}%"></i><i class="single" style="height:${w.moderate / top * 100}%"></i></div><small>${isoWeek(w.start)}</small></div>`).join("");
+    const rows = [...weeks].reverse().map((w) => `<tr${w.current ? ' class="current"' : ""}><th scope="row">KW ${isoWeek(w.start)}</th><td>${w.moderate}</td><td>${w.vigorous} <small>× 2 = ${2 * w.vigorous}</small></td><td><b>${w.total}</b></td></tr>`).join("");
+    return `<div class="card wchart"><p class="hint">Letzte 8 Wochen · gesamt pro Woche</p>
+<div class="wbars" role="img" aria-label="Intensitätsminuten je Kalenderwoche. ${weeks.map((w) => `KW ${isoWeek(w.start)}: ${w.total}`).join(", ")}.">${bars}</div>
+<p class="hint wlegend"><span><i class="sw single"></i>einfach (moderat)</span><span><i class="sw double"></i>doppelt (intensiv × 2)</span></p>
+<table class="itable"><thead><tr><th scope="col">Woche</th><th scope="col">Einfach</th><th scope="col">Intensiv</th><th scope="col">Gesamt</th></tr></thead><tbody>${rows}</tbody></table>
+<p class="hint">Aus den Ausdauer-Einheiten der Uhr. Intensive Minuten zählen doppelt, wie bei Garmin.</p></div>`;
+  }
+  var tile = (value, label, sub = "") => `<div class="tile"><b class="num">${value}</b><span>${label}</span>${sub ? `<small>${sub}</small>` : ""}</div>`;
+
+  // src/ui/dashboard.js
+  var DASH_PERIODS = [7, 30, 60];
+  var times = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  var perWeek = (count, days) => round(count / (Math.max(days, 7) / 7));
+  var numericDate = (day) => `${Number(day.slice(8))}.${Number(day.slice(5, 7))}.`;
+  function section(title, habit, body) {
+    return `<section class="stack dash-sec"><div class="dash-head"><h2 class="label">${title}</h2><button class="textbtn" data-action="open" data-id="${habit.id}">Details</button></div>${body}</section>`;
+  }
+  function stepsSection(app2, habit, from) {
+    const entries = entriesOf(app2.data, habit.id);
+    const p = periodSummary(habit, entries, from, app2.today);
+    if (!p.count) return section("Schritte", habit, '<p class="hint u-inset">In diesem Zeitraum noch keine Schritte eingetragen.</p>');
+    const d = amountDashboard(habit, entries, app2.today);
+    return section("Schritte", habit, `<div class="tiles">
+${tile(round(p.days ? p.total / p.days : 0), "Ø pro Tag")}
+${tile(fmt(p.total), "Gesamt")}
+${tile(`${p.hit} <small>von ${p.days}</small>`, "Ziel erreicht", `Ziel ${fmt(habit.target)} pro Tag`)}
+${tile(fmt(p.best.value), "Bester Tag", shortDate(p.best.day))}</div>
+${weekChart({ weeks: d.weeks, target: d.weekTarget, what: `Ø ${esc(habit.unit)} pro Tag`, goalText: `Ziel ${fmt(d.weekTarget)} pro Tag` })}`);
+  }
+  function cardioSection(app2, habit, from) {
+    const entries = entriesOf(app2.data, habit.id);
+    const p = periodSummary(habit, entries, from, app2.today);
+    if (!p.count) return section("Ausdauer", habit, '<p class="hint u-inset">In diesem Zeitraum noch keine Einheit eingetragen.</p>');
+    const amount = habit.type === "amount";
+    const d = amount ? amountDashboard(habit, entries, app2.today) : null;
+    const unit = esc(habit.unit);
+    const tiles = [tile(p.count, p.count === 1 ? "Einheit" : "Einheiten", `${perWeek(p.count, p.days)} pro Woche`)];
+    if (amount) tiles.push(tile(fmt(p.total), `${unit} gesamt`), tile(round(p.total / p.count), `Ø ${unit} pro Einheit`, `längste: ${fmt(p.best.value)}`));
+    tiles.push(tile(p.hr || "–", "Ø Puls", p.max ? `Spitzenpuls ${p.max}` : ""));
+    const chart = amount ? weekChart({ weeks: d.weeks, target: d.weekTarget, what: `${unit} pro Woche`, goalText: `Ziel ${fmt(d.weekTarget)} pro Woche` }) : weekChart({ weeks: weekCounts(entries, app2.today), what: "Einheiten pro Woche" });
+    return section("Ausdauer", habit, `<div class="tiles">${tiles.join("")}</div>${chart}`);
+  }
+  function intensitySection(app2, habit, from) {
+    const entries = entriesOf(app2.data, habit.id);
+    const weeks = intensityWeeks(entries, app2.today);
+    if (!weeks.any) return "";
+    const p = periodSummary(habit, entries, from, app2.today);
+    return section("Intensitätsminuten", habit, `<div class="tiles">
+${tile(p.intensity, "Gesamt", `${perWeek(p.intensity, p.days)} pro Woche`)}
+${tile(p.moderate, "Einfach", "moderat")}
+${tile(p.vigorous, "Intensiv", `zählt doppelt: ${2 * p.vigorous}`)}
+${tile(p.count ? round(p.intensity / p.count) : "–", "Ø pro Einheit")}</div>
+${intensityChart(weeks.weeks)}`);
+  }
+  function strengthSection(app2, habit, from) {
+    const entries = entriesOf(app2.data, habit.id);
+    const p = periodSummary(habit, entries, from, app2.today);
+    const s = habit.schedule;
+    const target = s.kind === "weekly" ? s.times : s.kind === "weekdays" ? s.days.length : 7;
+    const weeks = weekCounts(entries, app2.today);
+    const met = weeks.filter((w) => !w.current && w.value >= target).length;
+    return section("Krafttraining", habit, `<div class="tiles">
+${tile(p.count, p.count === 1 ? "Training" : "Trainings", "im Zeitraum")}
+${tile(perWeek(p.count, p.days), "Ø pro Woche", `Ziel ${target}× pro Woche`)}
+${tile(`${met} <small>von 7</small>`, "Wochen mit Ziel", "abgeschlossene Wochen")}
+${tile(p.last ? numericDate(p.last) : "–", "Zuletzt", p.last ? shortDate(p.last) : "")}</div>
+${weekChart({ weeks, target, what: "Trainings pro Woche", goalText: `Ziel ${target}× pro Woche` })}`);
+  }
+  function dashboard(app2) {
+    const days = app2.ui.dashDays;
+    const from = addDays(app2.today, -(days - 1));
+    const { steps, cardio, strength } = dashboardHabits(app2.data);
+    const parts = [
+      steps ? stepsSection(app2, steps, from) : "",
+      cardio ? cardioSection(app2, cardio, from) : "",
+      cardio ? intensitySection(app2, cardio, from) : "",
+      strength ? strengthSection(app2, strength, from) : ""
+    ].filter(Boolean);
+    const body = parts.length ? parts.join("") : '<p class="hint u-pad-m">Das Dashboard zeigt Schritte, Ausdauer und Krafttraining, sobald es dazu eine Gewohnheit gibt. Es erkennt sie an der Garmin-Zuordnung oder am Namen.</p>';
+    return `<div class="view">
+<header class="head u-pr"><div class="head-row"><div><p class="date">${shortDate(from)} bis ${shortDate(app2.today)}</p><h1>Dashboard</h1></div></div></header>
+<div class="body gap20 u-gap-m">
+<div class="seg u-mx-s" role="group" aria-label="Zeitraum">${DASH_PERIODS.map((n) => `<button data-action="dash-days" data-days="${n}" aria-pressed="${days === n}">${times(n, "Tag", "Tage")}</button>`).join("")}</div>
+<p class="hint u-inset">Die Kacheln gelten für den gewählten Zeitraum, die Balken zeigen immer die letzten acht Wochen.</p>
+${body}
+</div></div>`;
+  }
+
   // src/core/csv.js
   function csvCell(value) {
     let text = value === null || value === void 0 ? "" : String(value);
@@ -1426,262 +1836,6 @@
     return { state: entries === state.entries ? state : { ...state, entries }, written };
   }
 
-  // src/core/stats.js
-  function countDue(habit, entries, days, today2) {
-    const start = firstDay(habit, entries);
-    let due = 0;
-    let done = 0;
-    for (const day of days) {
-      if (day < start || day > today2 || !isFixedDue(habit, day)) continue;
-      const ok = doneOn(habit, entries, day);
-      if (ok) done += 1;
-      if (ok || day !== today2) due += 1;
-    }
-    return { done, due };
-  }
-  function monthSummary(habit, entries, month, today2) {
-    const days = monthDays(month);
-    if (isWeekly(habit)) return { done: days.filter((d) => d <= today2 && doneOn(habit, entries, d)).length, due: null };
-    return countDue(habit, entries, days, today2);
-  }
-  function rate30(habit, entries, today2) {
-    if (isWeekly(habit)) return null;
-    const days = Array.from({ length: 30 }, (_, i) => addDays(today2, -i));
-    const { done, due } = countDue(habit, entries, days, today2);
-    return due ? Math.round(done / due * 100) : null;
-  }
-  function average30(habit, entries, today2) {
-    const start = firstDay(habit, entries);
-    const days = Array.from({ length: 30 }, (_, i) => addDays(today2, -i)).filter((d) => d >= start);
-    if (!days.length) return null;
-    return days.reduce((sum, d) => sum + valueOn(entries, d), 0) / days.length;
-  }
-  function dayStatus(state, day) {
-    let due = 0;
-    let done = 0;
-    for (const habit of state.habits) {
-      const entries = entriesOf(state, habit.id);
-      if (habit.paused || day < firstDay(habit, entries) || !isFixedDue(habit, day)) continue;
-      due += 1;
-      if (doneOn(habit, entries, day)) done += 1;
-    }
-    return { due, done, complete: due > 0 && done === due };
-  }
-  function todayList(state, day) {
-    const shown = state.habits.filter((h) => showOn(h, entriesOf(state, h.id), day));
-    const done = shown.filter((h) => doneOn(h, entriesOf(state, h.id), day));
-    return { open: shown.filter((h) => !done.includes(h)), done, total: shown.length };
-  }
-  function sprintStats(habit, entries, sprint, today2) {
-    const end = sprintEnd(sprint);
-    const total = diffDays(sprint.start, end) + 1;
-    const state = today2 < sprint.start ? "planned" : today2 > end || sprint.endedAt ? "ended" : "running";
-    let done = 0;
-    let elapsed = 0;
-    for (let day = sprint.start; day <= end && day <= today2; day = addDays(day, 1)) {
-      const ok = doneOn(habit, entries, day);
-      if (ok) done += 1;
-      if (isFixedDue(habit, day) && (ok || day !== today2)) elapsed += 1;
-    }
-    const dayNo = Math.max(1, Math.min(total, diffDays(sprint.start, today2) + 1));
-    const countable = (sprintSchedule(sprint) ?? habit.schedule).kind !== "weekly";
-    return { state, total, dayNo, done, elapsed: countable ? elapsed : null, end };
-  }
-  function notesIn(entries, month) {
-    const prefix = month.slice(0, 7);
-    return Object.entries(entries).filter(([day, e]) => day.startsWith(prefix) && e.n).sort(([a], [b]) => a < b ? 1 : -1).map(([day, e]) => ({ day, value: e.v, text: e.n, choice: e.c ?? "" }));
-  }
-  function choiceSummary(entries, month) {
-    const prefix = month.slice(0, 7);
-    const groups = /* @__PURE__ */ new Map();
-    for (const [day, e] of Object.entries(entries)) {
-      if (!day.startsWith(prefix)) continue;
-      const g = groups.get(e.c ?? "") ?? { option: e.c ?? "", count: 0, total: 0 };
-      g.count += 1;
-      g.total += e.v;
-      groups.set(g.option, g);
-    }
-    const rows = [...groups.values()].sort((a, b) => (a.option === "") - (b.option === "") || b.total - a.total || b.count - a.count);
-    return rows.some((r) => r.option !== "") ? rows : [];
-  }
-  function noteCount(entries) {
-    return Object.values(entries).filter((e) => e.n).length;
-  }
-  function amountDashboard(habit, entries, today2) {
-    const s = habit.schedule;
-    const daily = s.kind === "daily";
-    const perWeek = s.kind === "weekly" ? s.times : s.kind === "weekdays" ? s.days.length : 7;
-    const first = habit.createdAt;
-    const span = (from, to) => {
-      let total = 0;
-      let count = 0;
-      let hit = 0;
-      for (let d = from; d <= to; d = addDays(d, 1)) {
-        const v = entries[d]?.v ?? 0;
-        if (v > 0) {
-          total += v;
-          count += 1;
-        }
-        if (v >= habit.target) hit += 1;
-      }
-      return { total, count, hit };
-    };
-    const liveDays = (from, to) => Math.max(0, diffDays(from < first ? first : from, to > today2 ? today2 : to) + 1);
-    const thisMonday = weekStart(today2);
-    const weeks = [];
-    for (let i = 7; i >= 0; i--) {
-      const start = addDays(thisMonday, -7 * i);
-      const end = addDays(start, 6);
-      const { total, count } = span(start, end);
-      const days = liveDays(start, end);
-      weeks.push({ start, total, count, value: daily ? days ? total / days : 0 : total, current: i === 0 });
-    }
-    const last7 = span(addDays(today2, -6), today2);
-    const last30 = span(addDays(today2, -29), today2);
-    const prev30 = span(addDays(today2, -59), addDays(today2, -30));
-    const days7 = liveDays(addDays(today2, -6), today2);
-    const days30 = liveDays(addDays(today2, -29), today2);
-    const daysPrev = liveDays(addDays(today2, -59), addDays(today2, -30));
-    const avg30 = days30 ? last30.total / days30 : 0;
-    const avgPrev = daysPrev ? prev30.total / daysPrev : 0;
-    let best = null;
-    for (const [day, e] of Object.entries(entries)) if (e.v > 0 && (!best || e.v > best.value)) best = { day, value: e.v };
-    const full = weeks.filter((w) => !w.current && addDays(w.start, 6) >= first);
-    return {
-      daily,
-      any: Object.values(entries).some((e) => e.v > 0),
-      weeks,
-      weekTarget: daily ? habit.target : habit.target * perWeek,
-      avg7: days7 ? last7.total / days7 : 0,
-      avg30,
-      trend: avgPrev > 0 && daysPrev >= 14 ? Math.round((avg30 - avgPrev) / avgPrev * 100) : null,
-      hit30: last30.hit,
-      days30,
-      count30: last30.count,
-      perSession: last30.count ? last30.total / last30.count : 0,
-      thisWeek: weeks[7],
-      avgWeek: full.length ? full.reduce((sum, w) => sum + w.total, 0) / full.length : null,
-      best
-    };
-  }
-  function intensityWeeks(entries, today2) {
-    const thisMonday = weekStart(today2);
-    const weeks = [];
-    for (let i = 7; i >= 0; i--) {
-      const start = addDays(thisMonday, -7 * i);
-      let moderate = 0;
-      let vigorous = 0;
-      for (let d = start; d <= addDays(start, 6); d = addDays(d, 1)) {
-        moderate += entries[d]?.im ?? 0;
-        vigorous += entries[d]?.iv ?? 0;
-      }
-      weeks.push({ start, moderate, vigorous, total: moderate + 2 * vigorous, current: i === 0 });
-    }
-    return { any: Object.values(entries).some((e) => e.im > 0 || e.iv > 0), weeks };
-  }
-  function recentSessions(entries, limit = 5) {
-    return Object.keys(entries).filter((day) => entries[day].g && (entries[day].hr || entries[day].im || entries[day].iv)).sort().reverse().slice(0, limit).map((day) => {
-      const e = entries[day];
-      return { day, value: e.v, kind: e.c ?? "", hr: e.hr ?? 0, max: e.hm ?? 0, moderate: e.im ?? 0, vigorous: e.iv ?? 0, total: (e.im ?? 0) + 2 * (e.iv ?? 0), series: e.hs ?? [] };
-    });
-  }
-
-  // src/core/streaks.js
-  function currentDays(habit, entries, today2) {
-    const start = firstDay(habit, entries);
-    let n = 0;
-    for (let day = today2; day >= start; day = addDays(day, -1)) {
-      if (!isFixedDue(habit, day)) continue;
-      if (doneOn(habit, entries, day)) n += 1;
-      else if (day !== today2) break;
-    }
-    return n;
-  }
-  function longestDays(habit, entries, today2) {
-    let best = 0;
-    let run = 0;
-    for (let day = firstDay(habit, entries); day <= today2; day = addDays(day, 1)) {
-      if (!isFixedDue(habit, day)) continue;
-      if (doneOn(habit, entries, day)) run += 1;
-      else if (day !== today2) run = 0;
-      best = Math.max(best, run);
-    }
-    return best;
-  }
-  function currentWeeks(habit, entries, today2) {
-    const start = weekStart(firstDay(habit, entries));
-    const thisWeek = weekStart(today2);
-    let n = 0;
-    for (let week = thisWeek; week >= start; week = addDays(week, -7)) {
-      if (weeklyMet(habit, entries, week)) n += 1;
-      else if (week !== thisWeek) break;
-    }
-    return n;
-  }
-  function longestWeeks(habit, entries, today2) {
-    const thisWeek = weekStart(today2);
-    let best = 0;
-    let run = 0;
-    for (let week = weekStart(firstDay(habit, entries)); week <= thisWeek; week = addDays(week, 7)) {
-      if (weeklyMet(habit, entries, week)) run += 1;
-      else if (week !== thisWeek) run = 0;
-      best = Math.max(best, run);
-    }
-    return best;
-  }
-  function streakUnit(habit, n) {
-    if (isWeekly(habit)) return n === 1 ? "Woche" : "Wochen";
-    return n === 1 ? "Tag" : "Tage";
-  }
-  function currentStreak(habit, entries, today2) {
-    return isWeekly(habit) ? currentWeeks(habit, entries, today2) : currentDays(habit, entries, today2);
-  }
-  function longestStreak(habit, entries, today2) {
-    return isWeekly(habit) ? longestWeeks(habit, entries, today2) : longestDays(habit, entries, today2);
-  }
-
-  // src/ui/text.js
-  var esc = escapeHtml;
-  var fmt = formatNumber;
-  function amountText(habit, entries, day) {
-    return `${fmt(valueOn(entries, day))} von ${fmt(targetOn(habit, day))} ${esc(habit.unit)}`;
-  }
-  function streakText(habit, entries, today2) {
-    const n = currentStreak(habit, entries, today2);
-    return n > 0 ? `Serie ${n} ${streakUnit(habit, n)}` : "";
-  }
-  function monthText(habit, entries, month, today2) {
-    const { done, due } = monthSummary(habit, entries, month, today2);
-    if (due === null) return `${done} Mal`;
-    return `${done} von ${due}`;
-  }
-  function metaTail(habit, entries, day, today2 = day) {
-    const parts = [];
-    const sprint = activeSprint(habit, day);
-    if (weeklyOn(habit, day)) parts.push(`${weekDoneCount(habit, entries, day)} von ${scheduleOn(habit, day).times} ${day === today2 ? "diese" : "in der"} Woche`);
-    else if (habit.type !== "amount" && !sprint) parts.push(scheduleLabel(habit));
-    const streak = day === today2 ? streakText(habit, entries, today2) : "";
-    if (sprint) {
-      const st = sprintStats(habit, entries, sprint, day);
-      parts.push(`Sprint, Tag ${st.dayNo} von ${st.total}`);
-    } else if (streak) parts.push(streak);
-    else if (!isWeekly(habit) && day === today2) {
-      const { done, due } = monthSummary(habit, entries, today2, today2);
-      if (due > 0) parts.push(`${done} von ${due} im ${monthName(today2)}`);
-    }
-    return parts.join(" · ");
-  }
-  function sprintRhythm(habit, sprint) {
-    const s = sprintSchedule(sprint);
-    if (!s) return scheduleLabel(habit);
-    return s.kind === "daily" ? "jeden Tag" : scheduleText(s);
-  }
-  function sprintLabel(habit, sprint) {
-    const parts = [`${sprint.days} ${sprint.days === 1 ? "Tag" : "Tage"}`, sprintRhythm(habit, sprint)];
-    if (habit.type === "amount") parts.push(`${fmt(sprint.target)} ${esc(habit.unit)}`);
-    return parts.join(" · ");
-  }
-
   // src/ui/garmin-view.js
   var number2 = (n) => n.toLocaleString("de-DE");
   function previewBlock(preview) {
@@ -2016,6 +2170,7 @@ ${updateBlock}
     overview: () => svg(22, 2, '<path d="M5 20V10M12 20V4M19 20v-7"/>'),
     trash: (size = 20) => svg(size, 2, '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>'),
     training: () => svg(22, 2, '<path d="M6.5 7v10M3.5 9.5v5M17.5 7v10M20.5 9.5v5M6.5 12h11"/>'),
+    dashboard: () => svg(22, 2, '<path d="M4 13a8 8 0 0 1 16 0"/><path d="M12 13l4-4"/><path d="M4 18h16"/>'),
     settings: () => svg(22, 2, '<path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="2.5"/><circle cx="9" cy="17" r="2.5"/>')
   };
 
@@ -2114,14 +2269,11 @@ ${todayDone ? `<button class="textbtn u-inset-s" data-action="note" data-id="${h
     const bars = rows.map((r) => `<div class="cbar"><p><b>${r.option ? esc(r.option) : "Ohne Angabe"}</b><span class="num">${r.count}×${amount ? ` · ${fmt(r.total)} ${esc(habit.unit)}` : ""}</span></p><div class="track" aria-hidden="true"><div style="width:${Math.round((amount ? r.total : r.count) / most * 100)}%"></div></div></div>`).join("");
     return `<div class="stack"><p class="label u-inset">Nach ${esc(habit.choice?.label ?? "Auswahl")} im ${monthName(month)}</p><div class="card cbars">${bars}</div></div>`;
   }
-  var compact = (n) => n >= 1e4 ? `${(Math.round(n / 100) / 10).toLocaleString("de-DE")}k` : fmt(Math.round(n));
-  var round = (n) => fmt(n >= 100 ? Math.round(n) : Math.round(n * 10) / 10);
   function dashBlock(app2, habit, entries) {
     if (habit.type !== "amount") return "";
     const d = amountDashboard(habit, entries, app2.today);
     if (!d.any) return "";
     const unit = esc(habit.unit);
-    const tile = (value, label, sub = "") => `<div class="tile"><b class="num">${value}</b><span>${label}</span>${sub ? `<small>${sub}</small>` : ""}</div>`;
     const trend = d.trend === null ? "" : `${d.trend > 0 ? "+" : ""}${d.trend} % zu den 30 Tagen davor`;
     const bestTile = d.best ? tile(fmt(d.best.value), d.daily ? "Bester Tag" : "Längste Einheit", shortDate(d.best.day)) : "";
     const tiles = d.daily ? [tile(round(d.avg7), "Ø pro Tag · 7 Tage"), tile(round(d.avg30), "Ø pro Tag · 30 Tage", trend), tile(`${d.hit30} <small>von ${d.days30}</small>`, "Ziel erreicht · 30 Tage"), bestTile] : [
@@ -2130,20 +2282,10 @@ ${todayDone ? `<button class="textbtn u-inset-s" data-action="note" data-id="${h
       tile(d.count30 ? round(d.perSession) : "–", "Ø pro Einheit · 30 Tage", `${d.count30} ${d.count30 === 1 ? "Einheit" : "Einheiten"}`),
       bestTile
     ];
-    const top = Math.max(d.weekTarget, ...d.weeks.map((w) => w.value)) || 1;
-    const bars = d.weeks.map((w) => {
-      const height = Math.round(w.value / top * 100);
-      const met = w.value >= d.weekTarget;
-      return `<div class="wbar${w.current ? " current" : ""}${met ? " met" : ""}"><span class="num">${w.value > 0 ? compact(w.value) : ""}</span><div class="col"><i style="height:${w.value > 0 ? Math.max(height, 3) : 0}%"></i></div><small>${isoWeek(w.start)}</small></div>`;
-    }).join("");
-    const line = Math.round(d.weekTarget / top * 100);
     const what = d.daily ? `Ø ${unit} pro Tag` : `${unit} pro Woche`;
-    const summary = d.weeks.map((w) => `KW ${isoWeek(w.start)}: ${round(w.value)}`).join(", ");
     return `<div class="stack"><p class="label u-inset">Auswertung</p>
 <div class="tiles">${tiles.join("")}</div>
-<div class="card wchart"><p class="hint">Letzte 8 Wochen · ${what}</p>
-<div class="wbars" role="img" aria-label="${what} je Kalenderwoche. ${summary}. Ziel ${fmt(d.weekTarget)}."><div class="plot"><div class="goal" style="bottom:${line}%"></div></div>${bars}</div>
-<p class="hint wlegend"><span><i class="dash"></i>Ziel ${fmt(d.weekTarget)} ${d.daily ? "pro Tag" : "pro Woche"}</span><span>Zahlen unten: Kalenderwoche</span></p></div></div>`;
+${weekChart({ weeks: d.weeks, target: d.weekTarget, what, goalText: `Ziel ${fmt(d.weekTarget)} ${d.daily ? "pro Tag" : "pro Woche"}` })}</div>`;
   }
   function heartLine(series, label) {
     if (series.length < 2) return "";
@@ -2161,15 +2303,7 @@ ${todayDone ? `<button class="textbtn u-inset-s" data-action="note" data-id="${h
     const intensity = intensityWeeks(entries, today2);
     const sessions = recentSessions(entries);
     if (!intensity.any && !sessions.length) return "";
-    const top = Math.max(1, ...intensity.weeks.map((w) => w.total));
-    const bars = intensity.weeks.map((w) => `<div class="wbar${w.current ? " current" : ""}"><span class="num">${w.total || ""}</span><div class="col stackcol"><i class="double" style="height:${2 * w.vigorous / top * 100}%"></i><i class="single" style="height:${w.moderate / top * 100}%"></i></div><small>${isoWeek(w.start)}</small></div>`).join("");
-    const rows = [...intensity.weeks].reverse().map((w) => `<tr${w.current ? ' class="current"' : ""}><th scope="row">KW ${isoWeek(w.start)}</th><td>${w.moderate}</td><td>${w.vigorous} <small>× 2 = ${2 * w.vigorous}</small></td><td><b>${w.total}</b></td></tr>`).join("");
-    const chart = !intensity.any ? "" : `<div class="stack"><p class="label u-inset">Intensitätsminuten</p>
-<div class="card wchart"><p class="hint">Letzte 8 Wochen · gesamt pro Woche</p>
-<div class="wbars" role="img" aria-label="Intensitätsminuten je Kalenderwoche. ${intensity.weeks.map((w) => `KW ${isoWeek(w.start)}: ${w.total}`).join(", ")}.">${bars}</div>
-<p class="hint wlegend"><span><i class="sw single"></i>einfach (moderat)</span><span><i class="sw double"></i>doppelt (intensiv × 2)</span></p>
-<table class="itable"><thead><tr><th scope="col">Woche</th><th scope="col">Einfach</th><th scope="col">Intensiv</th><th scope="col">Gesamt</th></tr></thead><tbody>${rows}</tbody></table>
-<p class="hint">Aus den Ausdauer-Einheiten der Uhr. Intensive Minuten zählen doppelt, wie bei Garmin.</p></div></div>`;
+    const chart = !intensity.any ? "" : `<div class="stack"><p class="label u-inset">Intensitätsminuten</p>${intensityChart(intensity.weeks)}</div>`;
     const list3 = !sessions.length ? "" : `<div class="stack"><p class="label u-inset">Letzte Einheiten</p><div class="card sessions">${sessions.map((s) => `<div class="sess">
 <p class="sess-head"><b>${shortDate(s.day)}</b><span>${s.kind ? `${esc(s.kind)} · ` : ""}${habit.type === "amount" ? `${fmt(s.value)} ${esc(habit.unit)}` : "erledigt"}</span></p>
 <div class="facts"><div><b class="num">${s.hr || "–"}</b><span>Ø Puls</span></div><div><b class="num">${s.max || "–"}</b><span>Spitzenpuls</span></div><div><b class="num">${s.total}</b><span>Intensitätsmin.</span><small>${s.moderate} einfach · ${s.vigorous} doppelt</small></div></div>
@@ -2454,7 +2588,7 @@ ${err(errors, "choice")}
     const habit = editing ? getHabit(app2.data, sheet.editId) : null;
     const radio = (kind, label) => `<button type="button" class="radio" data-action="draft-kind" data-kind="${kind}" aria-pressed="${d.kind === kind}">${label}</button>`;
     const days = d.kind !== "weekdays" ? "" : `<div class="sub"><div class="days">${WD_SHORT.map((w, i) => `<button type="button" data-action="draft-day" data-day="${i}" aria-pressed="${d.days.includes(i)}">${w}</button>`).join("")}</div></div>`;
-    const times = d.kind !== "weekly" ? "" : `<div class="sub"><div class="stepper">
+    const times2 = d.kind !== "weekly" ? "" : `<div class="sub"><div class="stepper">
 <button type="button" data-action="draft-times" data-step="-1" aria-label="Seltener"${d.times <= 1 ? " disabled" : ""}>${icon.minus()}</button>
 <p><b>${d.times}×</b> pro Woche</p>
 <button type="button" data-action="draft-times" data-step="1" aria-label="Öfter"${d.times >= 7 ? " disabled" : ""}>${icon.plus()}</button></div></div>`;
@@ -2474,7 +2608,7 @@ ${err(errors, "choice")}
 <div class="field"><label for="f-name">Name</label><input class="input" id="f-name" data-field="name" autocomplete="off" maxlength="80" value="${esc(d.name)}" placeholder="z. B. 30 min lesen">${err(errors, "name")}</div>
 <div class="field"><span class="flabel">Art</span><div class="seg"><button type="button" data-action="draft-type" data-type="check" aria-pressed="${d.type === "check"}">Abhaken</button><button type="button" data-action="draft-type" data-type="amount" aria-pressed="${d.type === "amount"}">Menge</button></div></div>
 ${amount}
-<div class="field"><span class="flabel">Rhythmus</span><div class="card">${radio("daily", "Täglich")}${radio("weekdays", "An bestimmten Wochentagen")}${days}${radio("weekly", "Mehrmals pro Woche")}${times}</div>${err(errors, "schedule")}</div>
+<div class="field"><span class="flabel">Rhythmus</span><div class="card">${radio("daily", "Täglich")}${radio("weekdays", "An bestimmten Wochentagen")}${days}${radio("weekly", "Mehrmals pro Woche")}${times2}</div>${err(errors, "schedule")}</div>
 ${choiceSection(d, errors)}
 ${actions2}
 </div>
@@ -2543,7 +2677,7 @@ ${sheet.had ? '<button type="button" class="secondary danger" data-action="note-
     const what = `${rhythm}${amount ? `, ${esc(d.target)} ${esc(habit.unit)}` : ""}`;
     const radio = (kind, label) => `<button type="button" class="radio" data-action="draft-kind" data-kind="${kind}" aria-pressed="${d.kind === kind}">${label}</button>`;
     const dayCells = d.kind !== "weekdays" ? "" : `<div class="sub"><div class="days">${WD_SHORT.map((w, i) => `<button type="button" data-action="draft-day" data-day="${i}" aria-pressed="${d.days.includes(i)}">${w}</button>`).join("")}</div></div>`;
-    const times = d.kind !== "weekly" ? "" : `<div class="sub"><div class="stepper">
+    const times2 = d.kind !== "weekly" ? "" : `<div class="sub"><div class="stepper">
 <button type="button" data-action="draft-times" data-step="-1" aria-label="Seltener"${d.times <= 1 ? " disabled" : ""}>${icon.minus()}</button>
 <p><b>${d.times}×</b> pro Woche</p>
 <button type="button" data-action="draft-times" data-step="1" aria-label="Öfter"${d.times >= 7 ? " disabled" : ""}>${icon.plus()}</button></div></div>`;
@@ -2559,7 +2693,7 @@ ${sheet.had ? '<button type="button" class="secondary danger" data-action="note-
 <div class="field"><span class="flabel">Start</span><div class="seg">${mode("heute", "Heute")}${mode("morgen", "Morgen")}${mode("datum", "Datum")}</div>
 ${d.startMode === "datum" ? `<input class="input" type="date" aria-label="Startdatum" data-field="date" min="${app2.today}" value="${esc(d.date)}">` : ""}${err(errors, "start")}</div>
 ${amount ? `<div class="field"><label for="f-starget">Ziel im Sprint</label><div class="inline"><input id="f-starget" data-field="target" inputmode="decimal" autocomplete="off" value="${esc(d.target)}"><p>${esc(habit.unit)} · sonst ${fmt(habit.target)}</p></div>${err(errors, "target")}</div>` : ""}
-<div class="field"><span class="flabel">Rhythmus im Sprint</span><div class="card">${radio("daily", "Jeden Tag")}${radio("weekdays", "An bestimmten Wochentagen")}${dayCells}${radio("weekly", "Mehrmals pro Woche")}${times}${radio("same", `Wie sonst, ${scheduleLabel(habit)}`)}</div>${err(errors, "schedule")}</div>
+<div class="field"><span class="flabel">Rhythmus im Sprint</span><div class="card">${radio("daily", "Jeden Tag")}${radio("weekdays", "An bestimmten Wochentagen")}${dayCells}${radio("weekly", "Mehrmals pro Woche")}${times2}${radio("same", `Wie sonst, ${scheduleLabel(habit)}`)}</div>${err(errors, "schedule")}</div>
 ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><span>${days} ${days === 1 ? "Tag" : "Tage"} lang ${what}. Danach gilt wieder ${scheduleLabel(habit)}.</span></div>` : ""}
 </div>
 <div class="page-foot"><button type="submit" class="primary">Sprint starten</button></div>
@@ -3623,7 +3757,7 @@ ${body}
     today: day0,
     examples,
     route: { name: "heute" },
-    ui: { mode: "woche", week: day0, month: day0, day: day0, pickMode: "woche", pickMonth: day0, detailMonth: day0, detailTab: "sprints", sprintConfirm: false, showDone: false, sheet: null, snack: null, openNotes: [], openSession: null, libraryTag: "", librarySection: "kraft", trainConfirm: false, welcome: false }
+    ui: { mode: "woche", week: day0, month: day0, day: day0, pickMode: "woche", pickMonth: day0, detailMonth: day0, detailTab: "sprints", sprintConfirm: false, showDone: false, sheet: null, snack: null, openNotes: [], openSession: null, libraryTag: "", librarySection: "kraft", trainConfirm: false, welcome: false, dashDays: 30 }
   };
   app.ui.welcome = store.fresh && Boolean(examples);
   var root = document.getElementById("root");
@@ -3650,7 +3784,7 @@ ${body}
   app.install = install.status();
   function parseHash(hash) {
     const name = hash.replace(/^#/, "");
-    if (name === "uebersicht" || name === "einstellungen" || name === "training") return { name };
+    if (name === "uebersicht" || name === "einstellungen" || name === "training" || name === "dashboard") return { name };
     if (name.startsWith("g-")) return { name: "gewohnheit", id: name.slice(2) };
     return { name: "heute" };
   }
@@ -3678,6 +3812,7 @@ ${body}
     if (app.route.name === "uebersicht") return uebersicht(app);
     if (app.route.name === "einstellungen") return einstellungen(app);
     if (app.route.name === "training") return trainingView(app);
+    if (app.route.name === "dashboard") return dashboard(app);
     if (app.route.name === "gewohnheit") return gewohnheit(app, app.route.id);
     return heute(app);
   }
@@ -3691,9 +3826,9 @@ ${body}
   }
   function shellHtml() {
     if (app.ui.welcome) return startView();
-    const section = app.route.name === "gewohnheit" ? "heute" : app.route.name;
-    const cur = (name) => section === name ? ' aria-current="page"' : "";
-    const tabs = [["heute", "Heute", icon.today()], ["uebersicht", "Übersicht", icon.overview()], ["training", "Training", icon.training()], ["einstellungen", "Einstellungen", icon.settings()]];
+    const section2 = app.route.name === "gewohnheit" ? "heute" : app.route.name;
+    const cur = (name) => section2 === name ? ' aria-current="page"' : "";
+    const tabs = [["heute", "Heute", icon.today()], ["uebersicht", "Übersicht", icon.overview()], ["training", "Training", icon.training()], ["dashboard", "Dashboard", icon.dashboard()], ["einstellungen", "Einstellungen", icon.settings()]];
     const snack = app.ui.snack ? `<div class="snack"><p>${esc(app.ui.snack.text)}</p>${app.ui.snack.noteFor ? `<button data-action="note" data-id="${app.ui.snack.noteFor.id}" data-day="${app.ui.snack.noteFor.day}">Notiz</button>` : ""}${app.ui.snack.undo ? '<button data-action="undo">Rückgängig</button>' : ""}</div>` : "";
     return `<div class="shell">
 <header class="topbar"><p class="brand">Gewohnheiten</p>
@@ -3928,6 +4063,13 @@ ${bannerHtml()}
       app.ui.pickMode = el.dataset.mode;
       app.ui.pickMonth = app.ui.day;
       render();
+    },
+    "dash-days": (el) => {
+      const n = Number(el.dataset.days);
+      if (DASH_PERIODS.includes(n)) {
+        app.ui.dashDays = n;
+        render();
+      }
     },
     // Aus der Übersicht zu einem Tag springen: Er wird unter "Heute" geöffnet, in derselben Ansicht (Woche oder Monat).
     "jump-day": (el) => {

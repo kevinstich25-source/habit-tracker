@@ -1,7 +1,7 @@
 // Haelt die App im Geraet vor, damit sie ohne Netz startet.
 // Die Seite selbst kommt bevorzugt frisch aus dem Netz, damit neue Versionen ankommen; ohne Netz aus dem Vorrat.
-const CACHE = 'habit-tracker-e479871dda';
-const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CACHE = 'habit-tracker-fbec5eb1a6';
+const SHELL = ['./', 'index.html', 'app.js', 'seed.js', 'boot.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -20,7 +20,7 @@ self.addEventListener('fetch', (event) => {
     if (response.ok || response.type === 'opaque') caches.open(CACHE).then((c) => c.put(request, response.clone()));
     return response;
   };
-  if (request.mode === 'navigate') {
+  if (request.mode === 'navigate' || request.destination === 'script') {
     event.respondWith(fetch(request).then(keep).catch(() => caches.match(request).then((hit) => hit ?? caches.match('index.html'))));
     return;
   }

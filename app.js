@@ -921,8 +921,37 @@ ${installBlock}
 <div class="card lines"><div><p>Speicherort</p><p class="hint" style="text-align:right">${where}</p></div></div>
 <p class="hint" style="padding:0 8px">${note}</p>
 <button class="secondary" data-action="export">Sicherung als CSV exportieren</button>
-<p class="hint" style="padding:0 8px">Eine Datei mit allen Gewohnheiten, Einträgen, Notizen, Sprints, Plänen und Trainings. Sie lässt sich in Excel öffnen.</p></div>
+<p class="hint" style="padding:0 8px">Eine Datei mit allen Gewohnheiten, Einträgen, Notizen, Sprints, Plänen und Trainings. Sie lässt sich in Excel öffnen.</p>
+<label class="secondary filebtn"><input class="sr" type="file" accept=".csv,text/csv,text/plain" data-change="restore-file">Aus Sicherung wiederherstellen</label>
+<p class="hint" style="padding:0 8px">Wähle eine Datei, die diese App exportiert hat. Vor dem Ersetzen siehst du, was darin steht.</p></div>
 ${updateBlock}
+</div></div>`;
+  }
+  function restoreSheet(app2, sheet) {
+    const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    if (sheet.error) {
+      return `<div class="layer" data-action="backdrop"><div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="restore-title">
+<div class="grab" aria-hidden="true"></div>
+<div class="sheet-head"><h1 id="restore-title">Nicht wiederherstellbar</h1><p class="date">${esc(sheet.name)}</p></div>
+<p class="error" role="alert">${esc(sheet.error)}</p>
+<button type="button" class="secondary" data-action="close">Schließen</button>
+</div></div>`;
+    }
+    const c = sheet.counts;
+    const when = sheet.exportedAt ? new Date(sheet.exportedAt).toLocaleString("de-DE", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "unbekannt";
+    const now = app2.data;
+    const nowEntries = Object.values(now.entries).reduce((sum, days) => sum + Object.keys(days).length, 0);
+    return `<div class="layer" data-action="backdrop"><div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="restore-title">
+<div class="grab" aria-hidden="true"></div>
+<div class="sheet-head"><h1 id="restore-title">Sicherung wiederherstellen?</h1><p class="date">${esc(sheet.name)}</p></div>
+<div class="card lines">
+<div><p>Exportiert am</p><p class="hint" style="text-align:right">${when}</p></div>
+<div><p>In der Sicherung</p><p class="hint" style="text-align:right">${count(c.habits, "Gewohnheit", "Gewohnheiten")} · ${count(c.entries, "Eintrag", "Einträge")}<br>${count(c.plans, "Plan", "Pläne")} · ${count(c.sessions, "Training", "Trainings")}</p></div>
+<div><p>Jetzt in der App</p><p class="hint" style="text-align:right">${count(now.habits.length, "Gewohnheit", "Gewohnheiten")} · ${count(nowEntries, "Eintrag", "Einträge")}<br>${count(now.training.plans.length, "Plan", "Pläne")} · ${count(now.training.sessions.length, "Training", "Trainings")}</p></div>
+</div>
+<p class="hint" style="padding:0 8px">Die Sicherung ersetzt alles, was jetzt in der App steht. Das lässt sich nicht rückgängig machen. Exportiere vorher den jetzigen Stand, wenn du ihn behalten willst.</p>
+<button type="button" class="secondary danger" data-action="restore-yes">Alles ersetzen</button>
+<button type="button" class="secondary" data-action="close">Abbrechen</button>
 </div></div>`;
   }
 
@@ -1370,7 +1399,7 @@ ${matrix(app2)}
   }
 
   // src/core/export.js
-  var CSV_COLUMNS = ["Bereich", "Datum", "Gewohnheit", "Wert", "Einheit", "Ziel", "Rhythmus", "Notiz", "Plan", "Übung", "Satz", "Gewicht (kg)", "Wiederholungen", "Dauer (min)", "Bis"];
+  var CSV_COLUMNS = ["Bereich", "Datum", "Gewohnheit", "Wert", "Einheit", "Ziel", "Rhythmus", "Notiz", "Plan", "Übung", "Satz", "Gewicht (kg)", "Wiederholungen", "Dauer (min)", "Bis", "Daten"];
   var number = (n) => typeof n === "number" && Number.isFinite(n) ? String(n).replace(".", ",") : "";
   function csvCell(value) {
     let text = value === null || value === void 0 ? "" : String(value);
@@ -1411,9 +1440,83 @@ ${matrix(app2)}
     }
     return rows;
   }
-  function exportCsv(state) {
-    return `\uFEFF${[CSV_COLUMNS, ...exportRows(state)].map((row2) => row2.map(csvCell).join(";")).join("\r\n")}\r
+  var CHUNK = 3e4;
+  var MARK = "B64:";
+  function toBase64(text) {
+    let binary = "";
+    for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  }
+  function fromBase64(code) {
+    return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(code), (c) => c.charCodeAt(0)));
+  }
+  function backupRows(state, now) {
+    const code = toBase64(JSON.stringify({ app: "habit-tracker", exportedAt: now, state }));
+    const parts = [];
+    for (let i = 0; i < code.length; i += CHUNK) parts.push(code.slice(i, i + CHUNK));
+    return parts.map((part, i) => CSV_COLUMNS.map((column) => ({ Bereich: "Sicherung", Wert: String(i + 1), Ziel: String(parts.length), Notiz: i === 0 ? "Nicht ändern: Diese Zeilen braucht die App zum Wiederherstellen." : "", Daten: MARK + part })[column] ?? ""));
+  }
+  function exportCsv(state, now = Date.now()) {
+    return `\uFEFF${[CSV_COLUMNS, ...exportRows(state), ...backupRows(state, now)].map((row2) => row2.map(csvCell).join(";")).join("\r\n")}\r
 `;
+  }
+  function parseCsv(text) {
+    const rows = [];
+    let row2 = [];
+    let field = "";
+    let quoted = false;
+    const src = text.replace(/^\uFEFF/, "");
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
+      if (quoted) {
+        if (c === '"' && src[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else if (c === '"') quoted = false;
+        else field += c;
+      } else if (c === '"') quoted = true;
+      else if (c === ";") {
+        row2.push(field);
+        field = "";
+      } else if (c === "\n" || c === "\r") {
+        if (c === "\r" && src[i + 1] === "\n") i++;
+        row2.push(field);
+        field = "";
+        rows.push(row2);
+        row2 = [];
+      } else field += c;
+    }
+    if (field !== "" || row2.length) {
+      row2.push(field);
+      rows.push(row2);
+    }
+    return rows;
+  }
+  function parseBackup(text) {
+    const fail = (error) => ({ error });
+    if (typeof text !== "string" || text.length > 2e7) return fail("Die Datei ist zu groß oder nicht lesbar.");
+    const rows = parseCsv(text);
+    const head = rows[0] ?? [];
+    const at = (name) => head.indexOf(name);
+    if (at("Bereich") < 0 || at("Daten") < 0) return fail("Das ist keine Sicherung aus dieser App.");
+    const parts = rows.filter((r) => r[at("Bereich")] === "Sicherung").sort((a, b) => Number(a[at("Wert")]) - Number(b[at("Wert")]));
+    if (!parts.length) return fail("In der Datei fehlt der Teil zum Wiederherstellen. Nimm die Datei so, wie die App sie exportiert hat.");
+    if (parts.length !== Number(parts[0][at("Ziel")]) || parts.some((r) => !String(r[at("Daten")]).startsWith(MARK))) return fail("Die Sicherung ist unvollständig oder wurde verändert.");
+    let payload;
+    try {
+      payload = JSON.parse(fromBase64(parts.map((r) => r[at("Daten")].slice(MARK.length)).join("")));
+    } catch {
+      return fail("Die Sicherung ist beschädigt und lässt sich nicht lesen.");
+    }
+    if (payload?.app !== "habit-tracker" || !Array.isArray(payload.state?.habits)) return fail("Das ist keine Sicherung aus dieser App.");
+    const state = normalize(payload.state);
+    const counts = {
+      habits: state.habits.length,
+      entries: Object.values(state.entries).reduce((sum, days) => sum + Object.keys(days).length, 0),
+      plans: state.training.plans.length,
+      sessions: state.training.sessions.length
+    };
+    return { state, exportedAt: typeof payload.exportedAt === "number" ? payload.exportedAt : null, counts };
   }
   var exportFilename = (day) => `habit-tracker-sicherung-${day}.csv`;
 
@@ -1943,13 +2046,18 @@ ${lastText || last?.note ? `<p class="last">Letztes Mal${last.day ? `, ${dayOfMo
       (groups[_a = set.g] ?? (groups[_a] = [])).push({ set, index });
     });
     const cards = groups.filter(Boolean).map((rows) => {
+      var _a;
       const ids = [...new Set(rows.map((r) => r.set.ex))];
       const isSuper = ids.length > 1;
       const head = ids.map((id) => {
         const exercise = exerciseById(app2.data, id);
         return `<div class="ex-head"><b>${esc(exerciseName(app2.data, id))}</b>${exercise ? `${tags(exercise.tags)}<div class="ex-links"><button class="video" data-action="exercise-info" data-id="${esc(id)}">Ausführung und Tipps</button>${video(app2, exercise)}</div>` : ""}</div>`;
       }).join("");
-      return `<section class="card group">${isSuper ? '<p class="super">Supersatz · im Wechsel</p>' : ""}${head}${rows.map((r) => setRow(app2, r.set, r.index, isSuper)).join("")}</section>`;
+      if (!isSuper) return `<section class="card group">${head}${rows.map((r) => setRow(app2, r.set, r.index, false)).join("")}</section>`;
+      const rounds = [];
+      for (const r of rows) (rounds[_a = r.set.n] ?? (rounds[_a] = [])).push(r);
+      const boxes = rounds.filter(Boolean).map((round) => `<div class="round"><p class="round-label">Runde ${round[0].set.n}</p>${round.map((r) => setRow(app2, r.set, r.index, true)).join("")}</div>`).join("");
+      return `<section class="card group supercard"><p class="super">Supersatz · ${ids.length} Übungen im Wechsel</p>${head}${boxes}</section>`;
     }).join("");
     const foot = app2.ui.trainConfirm ? `<div class="confirm"><p>Training abbrechen? Die Eingaben dieses Trainings gehen verloren.</p><button class="secondary danger" data-action="train-cancel-yes">Training verwerfen</button><button class="secondary" data-action="train-cancel-no">Weiter trainieren</button></div>` : `<button class="primary" data-action="train-finish">Training abschließen</button><button class="textbtn center" data-action="train-cancel">Abbrechen</button>`;
     return `<div class="view">
@@ -1979,12 +2087,11 @@ ${byTag.map(([tag, list2]) => `<optgroup label="${tag}">${list2.map((e) => `<opt
   }
   function planForm(app2, sheet) {
     const { draft: d, errors } = sheet;
-    const items = d.items.map((item, i) => {
+    const itemHtml = d.items.map((item, i) => {
       const exercise = exerciseById(app2.data, item.exerciseId);
       const last = i === d.items.length - 1;
       const linkedAbove = i > 0 && d.items[i - 1].link;
       return `<div class="pitem${linkedAbove ? " linked" : ""}">
-${linkedAbove ? '<p class="super">Supersatz mit der Übung darüber</p>' : ""}
 ${exerciseSelect(app2, item, i)}
 ${exercise ? tags(exercise.tags) : ""}
 <div class="pitem-row">
@@ -1995,7 +2102,13 @@ ${exercise ? tags(exercise.tags) : ""}
 </div>
 ${last ? "" : `<button type="button" class="toggle" data-action="plan-link" data-i="${i}" aria-pressed="${item.link}"><i aria-hidden="true"></i>Supersatz mit der nächsten Übung</button>`}
 </div>`;
-    }).join("");
+    });
+    const boxes = [];
+    d.items.forEach((item, i) => {
+      if (i > 0 && d.items[i - 1].link) boxes[boxes.length - 1].push(itemHtml[i]);
+      else boxes.push([itemHtml[i]]);
+    });
+    const items = boxes.map((box) => box.length > 1 ? `<div class="superbox"><p class="super">Supersatz · ${box.length} Übungen im Wechsel</p>${box.join("")}</div>` : box[0]).join("");
     const habits = app2.data.habits.map((h) => `<option value="${h.id}"${h.id === d.habitId ? " selected" : ""}>${esc(h.name)}</option>`).join("");
     const remove = !d.id ? "" : sheet.confirmDelete ? `<div class="confirm"><p>Plan „${esc(d.name)}“ löschen? Die bisherigen Trainings bleiben im Verlauf.</p><button type="button" class="secondary danger" data-action="plan-delete-yes">Plan löschen</button><button type="button" class="secondary" data-action="plan-delete-no">Doch nicht</button></div>` : '<button type="button" class="textbtn danger" data-action="plan-delete-ask">Plan löschen</button>';
     return `<div class="layer" data-action="backdrop"><form class="page" data-form="plan" role="dialog" aria-modal="true" aria-labelledby="plan-title" novalidate>
@@ -2078,8 +2191,9 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
     const sameButton = (el) => `[data-action="${el.dataset.action}"][data-i="${el.dataset.i}"]${el.dataset.step ? `[data-step="${el.dataset.step}"]` : ""}`;
     const editPlan = (change2, focus) => (el) => {
       change2(app2.ui.sheet.draft, Number(el.dataset.i), el);
-      renderLayer2(focus?.(el));
+      renderLayer2(focus?.(el, app2.ui.sheet.draft));
     };
+    const lastSelect = (el, draft) => `[data-change="plan-ex"][data-i="${draft.items.length - 1}"]`;
     const resetSession = () => {
       app2.ui.openNotes = [];
       app2.ui.trainConfirm = false;
@@ -2118,11 +2232,11 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
       // Pläne
       "plan-new": () => openPlan(null, "#p-name"),
       "plan-edit": (el) => openPlan(planById(app2.data, el.dataset.id)),
-      "plan-add": editPlan((d) => d.items.push({ exerciseId: "", sets: 3, link: false }), () => ".pitem:last-child select"),
+      "plan-add": editPlan((d) => d.items.push({ exerciseId: "", sets: 3, link: false }), lastSelect),
       "plan-add-super": editPlan((d) => {
         if (d.items.length) d.items[d.items.length - 1].link = true;
         d.items.push({ exerciseId: "", sets: d.items[d.items.length - 1]?.sets ?? 3, link: false });
-      }, () => ".pitem:last-child select"),
+      }, lastSelect),
       "plan-drop": editPlan((d, i) => d.items.splice(i, 1)),
       "plan-sets": editPlan((d, i, el) => {
         d.items[i].sets = Math.max(1, Math.min(10, d.items[i].sets + Number(el.dataset.step)));
@@ -2429,7 +2543,7 @@ ${bannerHtml()}
   }
   function renderLayer(focusSelector) {
     const sheet = app.ui.sheet;
-    const draw = { habit: habitForm, amount: amountSheet, note: noteSheet, sprint: sprintForm, ...training.sheets };
+    const draw = { habit: habitForm, amount: amountSheet, note: noteSheet, sprint: sprintForm, restore: restoreSheet, ...training.sheets };
     layer.innerHTML = sheet ? draw[sheet.kind](app, sheet) : "";
     document.body.style.overflow = sheet ? "hidden" : "";
     if (sheet && focusSelector) {
@@ -2633,6 +2747,15 @@ ${bannerHtml()}
     "pick-next": () => pickShift(1),
     install: () => install.request(),
     update: () => updater.run(),
+    "restore-yes": () => {
+      const restored = app.ui.sheet?.state;
+      if (!restored) return;
+      closeSheet();
+      app.ui.openNotes = [];
+      showSnack("Sicherung wiederhergestellt");
+      apply(() => restored);
+      go({ name: "heute" });
+    },
     export: async () => {
       flushQuiet();
       const saved = await saveFile(exportFilename(app.today), exportCsv(app.data));
@@ -2760,7 +2883,17 @@ ${bannerHtml()}
       layer.querySelectorAll('[data-action="sprint-days"]').forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.days === sheet.draft.len)));
     }
   });
-  document.addEventListener("change", (event) => training.onChange(event));
+  async function readBackup(input) {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    const result = file.size > 2e7 ? { error: "Die Datei ist zu groß." } : parseBackup(await file.text().catch(() => null));
+    openSheet({ kind: "restore", name: file.name, ...result }, '[data-action="close"]');
+  }
+  document.addEventListener("change", (event) => {
+    if (event.target.dataset?.change === "restore-file") readBackup(event.target);
+    else training.onChange(event);
+  });
   var forms = { habit: saveHabit, amount: saveAmount, note: () => saveNote(app.ui.sheet.text), sprint: saveSprint, ...training.forms };
   document.addEventListener("submit", (event) => {
     event.preventDefault();

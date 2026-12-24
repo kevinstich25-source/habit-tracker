@@ -1,6 +1,6 @@
 // Haelt die App im Geraet vor, damit sie ohne Netz startet.
 // Die Seite selbst kommt bevorzugt frisch aus dem Netz, damit neue Versionen ankommen; ohne Netz aus dem Vorrat.
-const CACHE = 'habit-tracker-4a06506f90';
+const CACHE = 'habit-tracker-5c8a695d23';
 const SHELL = ['./', 'index.html', 'app.js', 'seed.js', 'boot.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (event) => {

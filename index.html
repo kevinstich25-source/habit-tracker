@@ -328,6 +328,10 @@ textarea.input { height: 132px; padding: 14px 16px; line-height: 24px; resize: n
 .seg.small { flex: none; }
 .seg.small button { min-height: 36px; padding: 0 16px; font-size: 14px; flex: none; }
 
+/* Datei waehlen als Knopf */
+.filebtn { display: flex; align-items: center; justify-content: center; cursor: pointer; position: relative; }
+.filebtn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 /* Bereich Training und Wissen. Farben, Abstände und Grundbausteine kommen aus styles.css. */
 
 /* Kleine Abwandlungen vorhandener Bausteine */
@@ -382,6 +386,11 @@ select.input { appearance: none; -webkit-appearance: none; background-image: lin
 .group { padding: 14px 14px 6px; gap: 0; }
 .group > * + * { border-top: 0; }
 .group > .set { border-top: 1px solid var(--line); }
+.supercard { border: 2px solid var(--accent); padding-bottom: 14px; }
+.round { border: 1px solid var(--accent); border-radius: 14px; background: var(--tint); padding: 4px 10px; margin-top: 10px; }
+.round-label { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--accent); padding: 6px 0 0; }
+.round > .set + .set { border-top: 1px solid var(--line); }
+.round .mini { background: var(--surface); }
 .super { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--accent); padding-bottom: 6px; }
 .ex-head { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; }
 .ex-head b { font-size: 16px; line-height: 22px; font-weight: 600; }
@@ -400,7 +409,8 @@ select.input { appearance: none; -webkit-appearance: none; background-image: lin
 /* Plan-Formular */
 .pitems { display: flex; flex-direction: column; gap: 10px; }
 .pitem { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-.pitem.linked { border-color: var(--accent); margin-top: -4px; }
+.superbox { border: 2px solid var(--accent); border-radius: 20px; padding: 10px; display: flex; flex-direction: column; gap: 10px; background: var(--tint); }
+.superbox > .super { padding: 2px 6px 0; }
 .pitem-row { display: flex; align-items: center; gap: 4px; }
 .pitem-row .stepper { flex: 1; }
 .toggle { min-height: 44px; display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 500; }
@@ -426,6 +436,9 @@ select.input { appearance: none; -webkit-appearance: none; background-image: lin
 .know-img { margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .know-img img { width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); background: #fff; }
 .plan-add { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.stepper.small p { font-size: 13px; white-space: nowrap; padding: 0 6px; }
+.stepper.small p b { font-size: 16px; }
+.superbox .pitem-row .iconbtn { width: 32px; }
 
 </style>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">

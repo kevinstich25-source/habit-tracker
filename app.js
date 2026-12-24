@@ -2253,6 +2253,7 @@ ${body}
     const wish = app.data.settings.theme;
     const dark = wish === "dark" || wish === "system" && window.matchMedia?.("(prefers-color-scheme: dark)").matches;
     document.documentElement.dataset.theme = dark ? "dark" : "light";
+    document.getElementById("theme-color")?.setAttribute("content", dark ? "#0E1012" : "#F5F6F7");
   }
   function viewHtml() {
     if (app.route.name === "uebersicht") return uebersicht(app);

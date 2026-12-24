@@ -31,7 +31,7 @@
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 * { box-sizing: border-box; }
-html { color-scheme: light; }
+html { color-scheme: light; background: var(--bg); }
 html[data-theme='dark'] { color-scheme: dark; }
 body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--text); font-size: 15px; line-height: 20px; -webkit-text-size-adjust: 100%; }
 h1, h2, p, ul { margin: 0; }
@@ -430,8 +430,7 @@ select.input { appearance: none; -webkit-appearance: none; background-image: lin
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="manifest" href="manifest.webmanifest">
-<meta name="theme-color" content="#F5F6F7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0E1012" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" id="theme-color" content="#0E1012">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Habits">

@@ -337,6 +337,22 @@ textarea.input { height: 132px; padding: 14px 16px; line-height: 24px; resize: n
 @keyframes busy { from { margin-left: 0; } to { margin-left: 65%; } }
 @media (prefers-reduced-motion: reduce) { .track.busy > div { animation: none; width: 100%; opacity: .5; } }
 
+/* Auswahlliste einer Gewohnheit */
+.optrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 52px; padding: 0 4px 0 16px; font-size: 16px; overflow-wrap: anywhere; }
+.addrow { display: flex; gap: 8px; }
+.addrow .input { flex: 1; min-width: 0; }
+.addrow .secondary { width: auto; flex: none; padding: 0 18px; }
+.cbars { padding: 16px; gap: 16px; }
+.cbars > * + * { border-top: 0; }
+.cbar { display: flex; flex-direction: column; gap: 6px; }
+.cbar p { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; line-height: 20px; }
+.cbar b { font-weight: 600; overflow-wrap: anywhere; }
+.cbar span { color: var(--ink-2); white-space: nowrap; }
+.cbar .track { margin-top: 0; height: 8px; border-radius: 4px; }
+.note span b { color: var(--ink); font-weight: 600; }
+select.input { appearance: none; -webkit-appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(135deg, var(--ink-2) 50%, transparent 50%); background-position: calc(100% - 21px) 23px, calc(100% - 15px) 23px; background-size: 6px 6px; background-repeat: no-repeat; padding-right: 40px; text-overflow: ellipsis; }
+.toggle { min-height: 44px; display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 500; text-align: left; }
+
 /* Bereich Training und Wissen. Farben, Abstände und Grundbausteine kommen aus styles.css. */
 
 /* Kleine Abwandlungen vorhandener Bausteine */
@@ -358,7 +374,6 @@ a { color: var(--accent); }
 .chips.wrap button { flex: none; padding: 0 14px; }
 .input.slim { height: 44px; font-size: 15px; }
 .input.area { height: auto; padding: 12px 16px; line-height: 22px; resize: vertical; font-family: inherit; }
-select.input { appearance: none; -webkit-appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--ink-2) 50%), linear-gradient(135deg, var(--ink-2) 50%, transparent 50%); background-position: calc(100% - 21px) 23px, calc(100% - 15px) 23px; background-size: 6px 6px; background-repeat: no-repeat; padding-right: 40px; text-overflow: ellipsis; }
 .stepper.small button, .stepper.small p { height: 44px; }
 .stepper.small button { width: 44px; }
 .stepper.small p b { font-size: 18px; margin-right: 3px; }
@@ -418,7 +433,6 @@ select.input { appearance: none; -webkit-appearance: none; background-image: lin
 .superbox > .super { padding: 2px 6px 0; }
 .pitem-row { display: flex; align-items: center; gap: 4px; }
 .pitem-row .stepper { flex: 1; }
-.toggle { min-height: 44px; display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 500; }
 .toggle i { width: 40px; height: 24px; border-radius: 12px; background: var(--track); position: relative; flex: none; }
 .toggle i::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--surface); transition: left .15s; }
 .toggle[aria-pressed='true'] i { background: var(--accent); }
@@ -444,6 +458,43 @@ select.input { appearance: none; -webkit-appearance: none; background-image: lin
 .stepper.small p { font-size: 13px; white-space: nowrap; padding: 0 6px; }
 .stepper.small p b { font-size: 16px; }
 .superbox .pitem-row .iconbtn { width: 32px; }
+
+/* Laufendes Training ändern */
+.ex-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.ex-title .iconbtn { margin: -10px -10px -6px 0; flex: none; color: var(--ink-2); }
+.set-tools { display: flex; gap: 12px; }
+.set-adders { display: flex; flex-wrap: wrap; gap: 0 16px; border-top: 1px solid var(--line); padding: 4px 0 2px; }
+.set-adders .textbtn { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; }
+.newcard { border: 2px solid var(--accent); }
+.addbtn { min-height: 52px; border: 1px dashed var(--ctl); border-radius: 14px; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--accent); font-size: 16px; font-weight: 600; }
+.exrow.choose[aria-pressed='true'] { background: var(--tint); }
+.radio-dot { width: 24px; height: 24px; flex: none; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--ctl); display: flex; align-items: center; justify-content: center; color: transparent; }
+[aria-pressed='true'] > .radio-dot { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.radio-dot.ring::after { content: ''; width: 12px; height: 12px; border-radius: 50%; background: transparent; }
+[aria-pressed='true'] > .radio-dot.ring { background: transparent; }
+[aria-pressed='true'] > .radio-dot.ring::after { background: var(--accent); }
+.page-foot.stack { display: flex; flex-direction: column; gap: 8px; }
+.infobox { padding: 12px 16px; display: flex; flex-direction: column; gap: 6px; font-size: 15px; line-height: 22px; }
+.infobox > * + * { border-top: 0; }
+.chg { display: flex; align-items: center; gap: 10px; color: var(--ink-2); }
+.chg span { color: var(--ink); }
+.chg.add { color: var(--accent); }
+.chg.del { color: var(--danger); }
+.option { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.option + .option { margin-top: 8px; }
+.option.on { border: 2px solid var(--accent); padding: 13px; }
+.option > button { display: flex; align-items: flex-start; gap: 12px; width: 100%; text-align: left; }
+.option > button > span { display: flex; flex-direction: column; gap: 2px; }
+.option b { font-size: 16px; line-height: 22px; font-weight: 600; }
+.option span span { font-size: 13px; line-height: 18px; color: var(--ink-2); }
+
+/* Wissen: Ausdauer */
+.zones { padding: 4px 16px; }
+.zone { padding: 12px 0; display: flex; flex-direction: column; gap: 4px; font-size: 15px; line-height: 22px; }
+.zone b { font-size: 16px; font-weight: 600; }
+.zone small { font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.zone ol { margin: 4px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.zone li::marker { color: var(--accent); font-weight: 600; }
 
 /* Kleine Helfer für Abstände und Ausrichtung. Sie stehen zuletzt und setzen sich durch (wie früher die Angaben
    direkt am Element), damit ein Baustein an einer einzelnen Stelle abweichen kann, ohne eine eigene Regel zu brauchen. */

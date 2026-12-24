@@ -639,8 +639,7 @@
     { id: "-xfC3JPArnw", title: "Optimized Dumbbell Leg & Glute Day w/ Lean Beef Patty", about: "Beine und Gesäß" }
   ];
 
-  // src/core/store.js
-  var STORAGE_KEY = "habit-tracker.v1";
+  // src/core/validate.js
   var isDay = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
   var isNum = (n) => typeof n === "number" && Number.isFinite(n);
   var isCount = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
@@ -684,6 +683,9 @@
     };
     return { v: SCHEMA, habits, entries, settings: { theme }, training: training2 };
   }
+
+  // src/core/store.js
+  var STORAGE_KEY = "habit-tracker.v1";
   function createStore(storage, seed = null) {
     let persistent = Boolean(storage);
     return {
@@ -724,6 +726,296 @@
       return null;
     }
   }
+
+  // src/core/csv.js
+  function csvCell(value) {
+    let text = value === null || value === void 0 ? "" : String(value);
+    if (typeof value === "string" && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+    return /[";\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  }
+  function parseCsv(text) {
+    const rows = [];
+    let row2 = [];
+    let field = "";
+    let quoted = false;
+    const src = text.replace(/^\uFEFF/, "");
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
+      if (quoted) {
+        if (c === '"' && src[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else if (c === '"') quoted = false;
+        else field += c;
+      } else if (c === '"') quoted = true;
+      else if (c === ";") {
+        row2.push(field);
+        field = "";
+      } else if (c === "\n" || c === "\r") {
+        if (c === "\r" && src[i + 1] === "\n") i++;
+        row2.push(field);
+        field = "";
+        rows.push(row2);
+        row2 = [];
+      } else field += c;
+    }
+    if (field !== "" || row2.length) {
+      row2.push(field);
+      rows.push(row2);
+    }
+    return rows;
+  }
+
+  // src/core/training.js
+  var lines = (text) => String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 12).map((l) => l.slice(0, 300));
+  function emptyTraining() {
+    return { custom: [], videos: {}, plans: [], sessions: [], active: null };
+  }
+  function trainingOf(state) {
+    return { ...emptyTraining(), ...state.training ?? {} };
+  }
+  var change = (state, fn) => ({ ...state, training: fn(trainingOf(state)) });
+  function allExercises(state) {
+    return [...LIBRARY, ...trainingOf(state).custom].sort((a, b) => a.name.localeCompare(b.name, "de"));
+  }
+  function exerciseById(state, id) {
+    return LIBRARY.find((e) => e.id === id) ?? trainingOf(state).custom.find((e) => e.id === id) ?? null;
+  }
+  function exerciseName(state, id) {
+    return exerciseById(state, id)?.name ?? "Gelöschte Übung";
+  }
+  var isLink = (url) => /^https:\/\/\S+$/.test(String(url ?? "").trim());
+  function videoLink(state, exercise) {
+    const own = trainingOf(state).videos[exercise.id];
+    if (isLink(own)) return { kind: "own", url: own.trim(), own: true };
+    if (exercise.video) return { kind: "video", url: `https://www.youtube.com/watch?v=${exercise.video.id}`, title: exercise.video.title, own: false };
+    return { kind: "search", own: false, url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${exercise.name} Kurzhantel Ausführung`)}`, own: false };
+  }
+  function validateExercise(input) {
+    const errors = {};
+    if (!input.builtin) {
+      const name = String(input.name ?? "").trim();
+      if (!name) errors.name = "Gib der Übung einen Namen.";
+      if (name.length > 60) errors.name = "Der Name darf höchstens 60 Zeichen haben.";
+      if (!(input.tags?.length > 0)) errors.tags = "Wähle mindestens einen Körperbereich.";
+    }
+    const video2 = String(input.video ?? "").trim();
+    if (video2 && !isLink(video2)) errors.video = "Der Link muss mit https:// beginnen.";
+    return errors;
+  }
+  function saveExercise(state, input) {
+    return change(state, (t) => {
+      const id = input.id ?? newId();
+      const video2 = String(input.video ?? "").trim();
+      const videos = { ...t.videos };
+      if (video2) videos[id] = video2;
+      else delete videos[id];
+      if (input.builtin) return { ...t, videos };
+      const exercise = { id, name: String(input.name).trim(), tags: TAGS.filter((tag) => input.tags.includes(tag)), how: lines(input.how), tips: lines(input.tips) };
+      const custom = t.custom.some((e) => e.id === id) ? t.custom.map((e) => e.id === id ? exercise : e) : [...t.custom, exercise];
+      return { ...t, custom, videos };
+    });
+  }
+  function removeExercise(state, id) {
+    return change(state, (t) => {
+      const videos = { ...t.videos };
+      delete videos[id];
+      return { ...t, custom: t.custom.filter((e) => e.id !== id), videos };
+    });
+  }
+  function validatePlan(state, input) {
+    const errors = {};
+    if (!String(input.name ?? "").trim()) errors.name = "Gib dem Plan einen Namen.";
+    if (!(input.items?.length > 0)) errors.items = "Füge mindestens eine Übung hinzu.";
+    else if (input.items.some((i) => !exerciseById(state, i.exerciseId))) errors.items = "Wähle bei jeder Zeile eine Übung.";
+    else if (input.items.some((i) => !(Number.isInteger(i.sets) && i.sets >= 1 && i.sets <= 10))) errors.items = "Jede Übung braucht 1 bis 10 Sätze.";
+    return errors;
+  }
+  function savePlan(state, input) {
+    const plan = {
+      id: input.id ?? newId(),
+      name: String(input.name).trim(),
+      habitId: input.habitId ?? "",
+      video: /^[\w-]{11}$/.test(input.video ?? "") ? input.video : "",
+      // YouTube-Video, aus dem der Plan stammt
+      // Die letzte Übung kann nichts mehr an eine nächste binden.
+      items: input.items.map((i, k) => ({ id: i.id ?? newId(), exerciseId: i.exerciseId, sets: i.sets, link: Boolean(i.link) && k < input.items.length - 1 }))
+    };
+    return change(state, (t) => ({ ...t, plans: t.plans.some((p) => p.id === plan.id) ? t.plans.map((p) => p.id === plan.id ? plan : p) : [...t.plans, plan] }));
+  }
+  function removePlan(state, id) {
+    return change(state, (t) => ({ ...t, plans: t.plans.filter((p) => p.id !== id) }));
+  }
+  function planById(state, id) {
+    return trainingOf(state).plans.find((p) => p.id === id) ?? null;
+  }
+  function groupsOf(plan) {
+    const groups = [];
+    let open = null;
+    for (const item of plan.items) {
+      if (open) open.push(item);
+      else groups.push(open = [item]);
+      if (!item.link) open = null;
+    }
+    return groups;
+  }
+  function sequence(plan) {
+    const steps = [];
+    groupsOf(plan).forEach((group, g) => {
+      const rounds = Math.max(...group.map((i) => i.sets));
+      for (let n = 1; n <= rounds; n++) {
+        for (const item of group) {
+          if (n <= item.sets) steps.push({ ex: item.exerciseId, n, g });
+        }
+      }
+    });
+    return steps;
+  }
+  function planTotals(plan) {
+    return { exercises: plan.items.length, sets: plan.items.reduce((sum, i) => sum + i.sets, 0) };
+  }
+  function startSession(state, planId, day, now = Date.now()) {
+    const plan = planById(state, planId);
+    if (!plan || trainingOf(state).active) return state;
+    const sets = sequence(plan).map((s) => ({ ...s, w: null, r: null, note: "", done: false }));
+    return change(state, (t) => ({ ...t, active: { id: newId(), planId, planName: plan.name, day, start: now, end: null, sets } }));
+  }
+  function updateSet(state, index, patch) {
+    return change(state, (t) => !t.active ? t : { ...t, active: { ...t.active, sets: t.active.sets.map((s, i) => i === index ? { ...s, ...patch } : s) } });
+  }
+  function lastValues(state, exerciseId, n) {
+    const sessions = [...trainingOf(state).sessions].sort((a, b) => b.start - a.start);
+    for (const session of sessions) {
+      const mine = session.sets.filter((s) => s.ex === exerciseId && (s.w !== null || s.r !== null));
+      if (!mine.length) continue;
+      const hit = mine.find((s) => s.n === n) ?? mine[mine.length - 1];
+      return { w: hit.w, r: hit.r, note: hit.note ?? "", day: session.day };
+    }
+    return null;
+  }
+  function toggleSet(state, index) {
+    const set = trainingOf(state).active?.sets[index];
+    if (!set) return state;
+    if (set.done) return updateSet(state, index, { done: false });
+    const last = lastValues(state, set.ex, set.n);
+    return updateSet(state, index, { done: true, w: set.w ?? last?.w ?? null, r: set.r ?? last?.r ?? null });
+  }
+  function finishSession(state, now = Date.now()) {
+    return change(state, (t) => {
+      if (!t.active) return t;
+      const sets = t.active.sets.filter((s) => s.done || s.w !== null || s.r !== null).map((s) => ({ ...s, done: true }));
+      return { ...t, active: null, sessions: [...t.sessions, { ...t.active, sets, end: now }] };
+    });
+  }
+  function cancelSession(state) {
+    return change(state, (t) => ({ ...t, active: null }));
+  }
+  function removeSession(state, id) {
+    return change(state, (t) => ({ ...t, sessions: t.sessions.filter((s) => s.id !== id) }));
+  }
+  function sessionSummary(session, now = Date.now()) {
+    const done = session.sets.filter((s) => s.done);
+    return {
+      sets: done.length,
+      total: session.sets.length,
+      volume: done.reduce((sum, s) => sum + (s.w ?? 0) * (s.r ?? 0), 0),
+      minutes: Math.max(0, Math.round(((session.end ?? now) - session.start) / 6e4))
+    };
+  }
+  function lastSessionOf(state, planId) {
+    return trainingOf(state).sessions.filter((s) => s.planId === planId).sort((a, b) => b.start - a.start)[0] ?? null;
+  }
+  function clock(ms) {
+    const s = Math.max(0, Math.floor(ms / 1e3));
+    const two = (n) => String(n).padStart(2, "0");
+    const h = Math.floor(s / 3600);
+    return h ? `${h}:${two(Math.floor(s % 3600 / 60))}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
+  }
+
+  // src/core/backup.js
+  var CSV_COLUMNS = ["Bereich", "Datum", "Gewohnheit", "Wert", "Einheit", "Ziel", "Rhythmus", "Notiz", "Plan", "Übung", "Satz", "Gewicht (kg)", "Wiederholungen", "Dauer (min)", "Bis", "Daten"];
+  var number = (n) => typeof n === "number" && Number.isFinite(n) ? String(n).replace(".", ",") : "";
+  function exportRows(state) {
+    const rows = [];
+    const add = (row2) => rows.push(CSV_COLUMNS.map((column) => row2[column] ?? ""));
+    const habits = [...state.habits].sort((a, b) => (a.pos ?? 0) - (b.pos ?? 0));
+    for (const h of habits) {
+      add({ Bereich: "Gewohnheit", Datum: h.createdAt, Gewohnheit: h.name, Einheit: h.unit, Ziel: number(h.target), Rhythmus: scheduleText(h.schedule), Notiz: h.paused ? "pausiert" : "" });
+    }
+    for (const h of habits) {
+      for (const day of Object.keys(state.entries[h.id] ?? {}).sort()) {
+        const entry = state.entries[h.id][day];
+        add({ Bereich: "Eintrag", Datum: day, Gewohnheit: h.name, Wert: number(entry.v), Einheit: h.unit, Notiz: entry.n });
+      }
+    }
+    for (const h of habits) {
+      for (const s of [...h.sprints ?? []].sort((a, b) => a.start.localeCompare(b.start))) {
+        const schedule = sprintSchedule(s);
+        add({ Bereich: "Sprint", Datum: s.start, Gewohnheit: h.name, Wert: number(s.days), Einheit: "Tage", Ziel: number(s.target), Rhythmus: schedule ? scheduleText(schedule) : scheduleText(h.schedule), Notiz: s.endedAt ? "vorzeitig beendet" : "", Bis: s.endedAt ?? sprintEnd(s) });
+      }
+    }
+    const training2 = trainingOf(state);
+    for (const plan of training2.plans) {
+      plan.items.forEach((item, i) => {
+        const inSuperset = item.link || plan.items[i - 1]?.link;
+        add({ Bereich: "Plan", Plan: plan.name, Übung: exerciseName(state, item.exerciseId), Satz: number(item.sets), Notiz: inSuperset ? "Supersatz" : "" });
+      });
+    }
+    for (const session of [...training2.sessions].sort((a, b) => a.start - b.start)) {
+      add({ Bereich: "Training", Datum: session.day, Plan: session.planName, Satz: number(session.sets.length), "Dauer (min)": number(Math.max(0, Math.round((session.end - session.start) / 6e4))) });
+      for (const set of session.sets) {
+        add({ Bereich: "Satz", Datum: session.day, Plan: session.planName, Übung: exerciseName(state, set.ex), Satz: number(set.n), "Gewicht (kg)": number(set.w), Wiederholungen: number(set.r), Notiz: set.note });
+      }
+    }
+    return rows;
+  }
+  var CHUNK = 3e4;
+  var MARK = "B64:";
+  function toBase64(text) {
+    let binary = "";
+    for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  }
+  function fromBase64(code) {
+    return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(code), (c) => c.charCodeAt(0)));
+  }
+  function backupRows(state, now) {
+    const code = toBase64(JSON.stringify({ app: "habit-tracker", exportedAt: now, state }));
+    const parts = [];
+    for (let i = 0; i < code.length; i += CHUNK) parts.push(code.slice(i, i + CHUNK));
+    return parts.map((part, i) => CSV_COLUMNS.map((column) => ({ Bereich: "Sicherung", Wert: String(i + 1), Ziel: String(parts.length), Notiz: i === 0 ? "Nicht ändern: Diese Zeilen braucht die App zum Wiederherstellen." : "", Daten: MARK + part })[column] ?? ""));
+  }
+  function exportCsv(state, now = Date.now()) {
+    return `\uFEFF${[CSV_COLUMNS, ...exportRows(state), ...backupRows(state, now)].map((row2) => row2.map(csvCell).join(";")).join("\r\n")}\r
+`;
+  }
+  function parseBackup(text) {
+    const fail = (error) => ({ error });
+    if (typeof text !== "string" || text.length > 2e7) return fail("Die Datei ist zu groß oder nicht lesbar.");
+    const rows = parseCsv(text);
+    const head = rows[0] ?? [];
+    const at = (name) => head.indexOf(name);
+    if (at("Bereich") < 0 || at("Daten") < 0) return fail("Das ist keine Sicherung aus dieser App.");
+    const parts = rows.filter((r) => r[at("Bereich")] === "Sicherung").sort((a, b) => Number(a[at("Wert")]) - Number(b[at("Wert")]));
+    if (!parts.length) return fail("In der Datei fehlt der Teil zum Wiederherstellen. Nimm die Datei so, wie die App sie exportiert hat.");
+    if (parts.length !== Number(parts[0][at("Ziel")]) || parts.some((r) => !String(r[at("Daten")]).startsWith(MARK))) return fail("Die Sicherung ist unvollständig oder wurde verändert.");
+    let payload;
+    try {
+      payload = JSON.parse(fromBase64(parts.map((r) => r[at("Daten")].slice(MARK.length)).join("")));
+    } catch {
+      return fail("Die Sicherung ist beschädigt und lässt sich nicht lesen.");
+    }
+    if (payload?.app !== "habit-tracker" || !Array.isArray(payload.state?.habits)) return fail("Das ist keine Sicherung aus dieser App.");
+    const state = normalize(payload.state);
+    const counts = {
+      habits: state.habits.length,
+      entries: Object.values(state.entries).reduce((sum, days) => sum + Object.keys(days).length, 0),
+      plans: state.training.plans.length,
+      sessions: state.training.sessions.length
+    };
+    return { state, exportedAt: typeof payload.exportedAt === "number" ? payload.exportedAt : null, counts };
+  }
+  var exportFilename = (day) => `habit-tracker-sicherung-${day}.csv`;
 
   // src/core/stats.js
   function countDue(habit, entries, days, today2) {
@@ -895,35 +1187,38 @@
     const theme = app2.data.settings.theme;
     const option = (value, label) => `<button data-action="theme" data-theme="${value}" aria-pressed="${theme === value}">${label}</button>`;
     const paused = app2.data.habits.filter((h) => h.paused);
-    const pausedBlock = !paused.length ? "" : `<div class="stack"><h2 class="label">Pausiert</h2><div class="card lines">${paused.map((h) => `<div><p>${esc(h.name)}</p><button class="textbtn" style="min-height:44px;padding:0" data-action="resume" data-id="${h.id}">Fortsetzen</button></div>`).join("")}</div></div>`;
+    const pausedBlock = !paused.length ? "" : `<div class="stack"><h2 class="label">Pausiert</h2><div class="card lines">${paused.map((h) => `<div><p>${esc(h.name)}</p><button class="textbtn u-tap-flush" data-action="resume" data-id="${h.id}">Fortsetzen</button></div>`).join("")}</div></div>`;
     const mode = app2.sync.mode;
     const where = mode === "db" ? "Datenbank deines Claude-Kontos" : mode === "connecting" || mode === "slow" ? "Verbinde mit der Datenbank …" : app2.persistent ? "Nur auf diesem Gerät, in diesem Browser" : "Dieser Browser lässt kein Speichern zu";
     const note = mode === "db" ? "Deine Gewohnheiten und Einträge liegen privat in der Datenbank dieser App. Du siehst sie auf jedem Gerät, auf dem du mit deinem Claude-Konto angemeldet bist." : mode === "connecting" || mode === "slow" ? "Bis die Datenbank antwortet, siehst du den Stand dieses Geräts." : app2.persistent ? "Die Datenbank ist in dieser Ansicht nicht verfügbar. Deine Einträge liegen deshalb nur in diesem Browser." : "Deine Einträge bleiben nur, solange diese Seite offen ist.";
     const inst = app2.install;
     const installBlock = inst === "none" ? "" : `<div class="stack"><h2 class="label">App</h2>${inst === "standalone" ? '<div class="card lines"><div><p>Installiert</p><p class="hint">Läuft als eigene App</p></div></div>' : `<button class="secondary" data-action="install">${inst === "installed" ? "Installierte App öffnen" : "Als App installieren"}</button>
-<p class="hint" style="padding:0 8px">Die App bekommt ein eigenes Symbol und ein eigenes Fenster.</p>`}</div>`;
+<p class="hint u-inset">Die App bekommt ein eigenes Symbol und ein eigenes Fenster.</p>`}</div>`;
     const up = app2.update;
-    const upText = { idle: "", checking: "Suche nach einer neuen Version …", current: "Du hast die neueste Version.", offline: "Keine Verbindung. Versuch es später noch einmal.", loading: "Neue Version wird geladen …" }[up.state];
+    const busy = ["checking", "loading", "restarting"].includes(up.state);
+    const upText = { idle: "", checking: "Suche nach einer neuen Version …", current: "Du hast die neueste Version.", offline: "Keine Verbindung. Versuch es später noch einmal.", loading: `Neue Version wird geladen … ${up.percent} %`, restarting: "Fertig geladen. Die App startet neu …" }[up.state];
+    const progress2 = up.state === "loading" || up.state === "restarting" ? `<div class="track" role="progressbar" aria-label="Fortschritt der Aktualisierung" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${up.percent}"><div style="width:${up.percent}%"></div></div>` : up.state === "checking" ? '<div class="track busy" role="progressbar" aria-label="Suche nach einer neuen Version"><div></div></div>' : "";
     const built = up.time ? new Date(up.time).toLocaleString("de-DE", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
     const updateBlock = !up.available ? "" : `<div class="stack"><h2 class="label">Version</h2>
-<div class="card lines"><div><p>Stand</p><p class="hint" style="text-align:right">${built}</p></div></div>
-<button class="secondary" data-action="update"${up.state === "checking" || up.state === "loading" ? " disabled" : ""}>App aktualisieren</button>
-<p class="hint" style="padding:0 8px" role="status">${upText || "Holt die neueste Version der App. Deine Gewohnheiten, Einträge und Trainings bleiben erhalten."}</p></div>`;
+<div class="card lines"><div><p>Stand</p><p class="hint u-right">${built}</p></div></div>
+<button class="secondary" data-action="update"${busy ? " disabled" : ""}>App aktualisieren</button>
+${progress2}
+<p class="hint u-inset" role="status">${upText || "Holt die neueste Version der App. Deine Gewohnheiten, Einträge und Trainings bleiben erhalten."}</p></div>`;
     return `<div class="view">
-<header class="head" style="padding-top:52px"><h1>Einstellungen</h1></header>
-<div class="body" style="gap:24px">
+<header class="head u-head-top"><h1>Einstellungen</h1></header>
+<div class="body u-gap-l">
 <div class="stack"><h2 class="label">Darstellung</h2>
 <div class="seg">${option("system", "System")}${option("light", "Hell")}${option("dark", "Dunkel")}</div>
-<p class="hint" style="padding:0 8px">System folgt der Einstellung deines Geräts.</p></div>
+<p class="hint u-inset">System folgt der Einstellung deines Geräts.</p></div>
 ${pausedBlock}
 ${installBlock}
 <div class="stack"><h2 class="label">Daten</h2>
-<div class="card lines"><div><p>Speicherort</p><p class="hint" style="text-align:right">${where}</p></div></div>
-<p class="hint" style="padding:0 8px">${note}</p>
+<div class="card lines"><div><p class="u-nowrap">Speicherort</p><p class="hint u-right">${where}</p></div></div>
+<p class="hint u-inset">${note}</p>
 <button class="secondary" data-action="export">Sicherung als CSV exportieren</button>
-<p class="hint" style="padding:0 8px">Eine Datei mit allen Gewohnheiten, Einträgen, Notizen, Sprints, Plänen und Trainings. Sie lässt sich in Excel öffnen.</p>
+<p class="hint u-inset">Eine Datei mit allen Gewohnheiten, Einträgen, Notizen, Sprints, Plänen und Trainings. Sie lässt sich in Excel öffnen.</p>
 <label class="secondary filebtn"><input class="sr" type="file" accept=".csv,text/csv,text/plain" data-change="restore-file">Aus Sicherung wiederherstellen</label>
-<p class="hint" style="padding:0 8px">Wähle eine Datei, die diese App exportiert hat. Vor dem Ersetzen siehst du, was darin steht.</p></div>
+<p class="hint u-inset">Wähle eine Datei, die diese App exportiert hat. Vor dem Ersetzen siehst du, was darin steht.</p></div>
 ${updateBlock}
 </div></div>`;
   }
@@ -945,14 +1240,155 @@ ${updateBlock}
 <div class="grab" aria-hidden="true"></div>
 <div class="sheet-head"><h1 id="restore-title">Sicherung wiederherstellen?</h1><p class="date">${esc(sheet.name)}</p></div>
 <div class="card lines">
-<div><p>Exportiert am</p><p class="hint" style="text-align:right">${when}</p></div>
-<div><p>In der Sicherung</p><p class="hint" style="text-align:right">${count(c.habits, "Gewohnheit", "Gewohnheiten")} · ${count(c.entries, "Eintrag", "Einträge")}<br>${count(c.plans, "Plan", "Pläne")} · ${count(c.sessions, "Training", "Trainings")}</p></div>
-<div><p>Jetzt in der App</p><p class="hint" style="text-align:right">${count(now.habits.length, "Gewohnheit", "Gewohnheiten")} · ${count(nowEntries, "Eintrag", "Einträge")}<br>${count(now.training.plans.length, "Plan", "Pläne")} · ${count(now.training.sessions.length, "Training", "Trainings")}</p></div>
+<div><p>Exportiert am</p><p class="hint u-right">${when}</p></div>
+<div><p>In der Sicherung</p><p class="hint u-right">${count(c.habits, "Gewohnheit", "Gewohnheiten")} · ${count(c.entries, "Eintrag", "Einträge")}<br>${count(c.plans, "Plan", "Pläne")} · ${count(c.sessions, "Training", "Trainings")}</p></div>
+<div><p>Jetzt in der App</p><p class="hint u-right">${count(now.habits.length, "Gewohnheit", "Gewohnheiten")} · ${count(nowEntries, "Eintrag", "Einträge")}<br>${count(now.training.plans.length, "Plan", "Pläne")} · ${count(now.training.sessions.length, "Training", "Trainings")}</p></div>
 </div>
-<p class="hint" style="padding:0 8px">Die Sicherung ersetzt alles, was jetzt in der App steht. Das lässt sich nicht rückgängig machen. Exportiere vorher den jetzigen Stand, wenn du ihn behalten willst.</p>
+<p class="hint u-inset">Die Sicherung ersetzt alles, was jetzt in der App steht. Das lässt sich nicht rückgängig machen. Exportiere vorher den jetzigen Stand, wenn du ihn behalten willst.</p>
 <button type="button" class="secondary danger" data-action="restore-yes">Alles ersetzen</button>
 <button type="button" class="secondary" data-action="close">Abbrechen</button>
 </div></div>`;
+  }
+
+  // src/ui/files.js
+  async function saveFile(filename, text, type = "text/csv;charset=utf-8") {
+    try {
+      const downloads = await globalThis.claude?.use?.("downloads");
+      if (downloads) {
+        await downloads.save({ filename, data: text });
+        return true;
+      }
+      if (globalThis.claude?.use) return false;
+      const url = URL.createObjectURL(new Blob([text], { type }));
+      const link = Object.assign(document.createElement("a"), { href: url, download: filename });
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1e4);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // src/ui/update.js
+  var CACHE_PREFIX = "habit-tracker-";
+  async function download(path, onBytes) {
+    const response = await fetch(path, { cache: "no-store" });
+    if (!response.ok) throw new Error(`${path}: ${response.status}`);
+    if (!response.body) {
+      const blob = await response.blob();
+      onBytes(blob.size);
+      return new Response(blob, { headers: response.headers });
+    }
+    const reader = response.body.getReader();
+    const chunks = [];
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      onBytes(value.length);
+    }
+    return new Response(new Blob(chunks), { headers: { "Content-Type": response.headers.get("Content-Type") ?? "application/octet-stream" } });
+  }
+  function createUpdater(onChange) {
+    const build = globalThis.__BUILD__ ?? null;
+    let state = "idle";
+    let percent = 0;
+    const set = (next) => {
+      state = next;
+      onChange();
+    };
+    async function install2(latest) {
+      const files = Array.isArray(latest.files) ? latest.files : [];
+      const total = files.reduce((sum, f) => sum + f.bytes, 0) || 1;
+      let loaded = 0;
+      const cacheName = CACHE_PREFIX + latest.stamp;
+      const cache = await caches.open(cacheName);
+      for (const file of files) {
+        const response = await download(file.path, (bytes) => {
+          loaded += bytes;
+          const next = Math.min(99, Math.floor(loaded / total * 100));
+          if (next !== percent) {
+            percent = next;
+            onChange();
+          }
+        });
+        await cache.put(file.path, response.clone());
+        if (file.path === "index.html") await cache.put("./", response);
+      }
+      percent = 100;
+      set("restarting");
+      const registration = await navigator.serviceWorker?.getRegistration();
+      await registration?.update().catch(() => {
+      });
+      for (const key of await caches.keys()) if (key !== cacheName) await caches.delete(key);
+    }
+    async function run() {
+      if (!build || ["checking", "loading", "restarting"].includes(state)) return;
+      set("checking");
+      let latest;
+      try {
+        const response = await fetch(`version.json?t=${Date.now()}`, { cache: "no-store" });
+        if (!response.ok) throw new Error(String(response.status));
+        latest = await response.json();
+      } catch {
+        return set("offline");
+      }
+      if (latest.stamp === build.stamp) return set("current");
+      percent = 0;
+      set("loading");
+      try {
+        await install2(latest);
+      } catch {
+        await caches.delete(CACHE_PREFIX + latest.stamp).catch(() => {
+        });
+        return set("offline");
+      }
+      location.reload();
+    }
+    return { run, status: () => ({ available: Boolean(build), time: build?.time ?? null, state, percent }) };
+  }
+
+  // src/ui/data-actions.js
+  var MAX_FILE_BYTES = 2e7;
+  function createDataController({ app: app2, apply: apply2, flushQuiet: flushQuiet2, go: go2, render: render2, openSheet: openSheet2, closeSheet: closeSheet2, showSnack: showSnack2 }) {
+    const updater = createUpdater(() => {
+      app2.update = updater.status();
+      render2();
+    });
+    app2.update = updater.status();
+    async function readBackup(input) {
+      const file = input.files?.[0];
+      input.value = "";
+      if (!file) return;
+      const result = file.size > MAX_FILE_BYTES ? { error: "Die Datei ist zu groß." } : parseBackup(await file.text().catch(() => null));
+      openSheet2({ kind: "restore", name: file.name, ...result }, '[data-action="close"]');
+    }
+    const actions2 = {
+      update: () => updater.run(),
+      export: async () => {
+        flushQuiet2();
+        const saved = await saveFile(exportFilename(app2.today), exportCsv(app2.data));
+        showSnack2(saved ? "Sicherung exportiert" : "Die Sicherung konnte hier nicht gespeichert werden");
+        render2();
+      },
+      "restore-yes": () => {
+        const restored = app2.ui.sheet?.state;
+        if (!restored) return;
+        closeSheet2();
+        app2.ui.openNotes = [];
+        showSnack2("Sicherung wiederhergestellt");
+        apply2(() => restored);
+        go2({ name: "heute" });
+      }
+    };
+    function onChange(event) {
+      if (event.target.dataset?.change !== "restore-file") return false;
+      readBackup(event.target);
+      return true;
+    }
+    return { actions: actions2, onChange, sheets: { restore: restoreSheet } };
   }
 
   // src/core/cells.js
@@ -1007,7 +1443,7 @@ ${updateBlock}
     const progress2 = !running ? "beginnt noch" : st.elapsed === 0 ? "heute noch offen" : st.elapsed === null ? `bisher ${st.done} Mal geschafft` : `bisher ${st.done} von ${st.elapsed} geschafft`;
     const foot = app2.ui.sprintConfirm ? `<div class="stack"><button class="secondary" data-action="sprint-end" data-id="${habit.id}" data-sprint="${sprint.id}">${running ? "Heute beenden, Tage behalten" : "Geplanten Sprint entfernen"}</button>
 ${running ? `<button class="secondary danger" data-action="sprint-delete" data-id="${habit.id}" data-sprint="${sprint.id}">Sprint löschen</button>` : ""}
-<button class="secondary" data-action="sprint-keep">Doch nicht</button></div>` : `<button class="textbtn" style="padding:0;min-height:36px" data-action="sprint-ask">${running ? "Sprint beenden" : "Sprint entfernen"}</button>`;
+<button class="secondary" data-action="sprint-keep">Doch nicht</button></div>` : `<button class="textbtn u-tight" data-action="sprint-ask">${running ? "Sprint beenden" : "Sprint entfernen"}</button>`;
     return `<section class="sprint" aria-label="Sprint">
 <div class="sprint-top"><p>${running ? "Sprint läuft" : "Sprint geplant"}</p><p class="num">${running ? `Tag ${st.dayNo} von ${st.total}` : `ab ${dayOfMonth(sprint.start)}. ${monthName(sprint.start)}`}</p></div>
 <p class="sprint-title">${sprintLabel(habit, sprint)}</p>
@@ -1032,9 +1468,9 @@ ${foot}
     }).join("");
     return `<div class="cal">
 <div class="monthnav">
-<button class="iconbtn" style="margin-left:-12px" data-action="dmonth-prev" aria-label="Voriger Monat">${icon.left()}</button>
+<button class="iconbtn u-pull-l" data-action="dmonth-prev" aria-label="Voriger Monat">${icon.left()}</button>
 <p>${monthLabel(month)}</p>
-<button class="iconbtn" style="margin-right:-12px" data-action="dmonth-next" aria-label="Nächster Monat">${icon.right(20)}</button>
+<button class="iconbtn u-pull-r" data-action="dmonth-next" aria-label="Nächster Monat">${icon.right(20)}</button>
 </div>
 <div class="grid7">${WD_SHORT.map((w) => `<span class="wd">${w}</span>`).join("")}</div>
 <div class="grid7">${cells}</div>
@@ -1052,7 +1488,7 @@ ${foot}
       return `<i class="${cls}${d === today2 ? " is-today" : ""}"></i>`;
     }).join("");
     return `<div class="stack">
-<h2 class="label" style="padding:0 4px">Letzte 12 Wochen</h2>
+<h2 class="label u-inset-s">Letzte 12 Wochen</h2>
 <div class="heat"><div class="heat-wd" aria-hidden="true"><span>Mo</span><span></span><span>Mi</span><span></span><span>Fr</span><span></span><span>So</span></div><div class="heat-grid" role="img" aria-label="Zwölf Wochen als Raster">${cells}</div></div>
 <div class="heat-cap"><span>ab ${dayOfMonth(start)}. ${monthName(start)}</span><span>diese Woche</span></div>
 </div>`;
@@ -1063,11 +1499,11 @@ ${foot}
       const st = sprintStats(habit, entries, s, app2.today);
       const word = { planned: "geplant", running: "läuft", ended: s.endedAt ? "vorzeitig beendet" : "beendet" }[st.state];
       const score = st.state === "planned" ? "" : st.elapsed === null ? `${st.done} Mal` : `${st.done} von ${st.state === "ended" ? st.total : st.elapsed}`;
-      return `<div class="srow"><div><b>${sprintLabel(habit, s)}</b><span>${range(s.start, st.end)} · ${word}</span></div><p class="num" style="font-size:14px;font-weight:600;white-space:nowrap">${score}</p></div>`;
+      return `<div class="srow"><div><b>${sprintLabel(habit, s)}</b><span>${range(s.start, st.end)} · ${word}</span></div><p class="num u-strong-s">${score}</p></div>`;
     }).join("");
     const canPlan = !currentSprint(habit, app2.today);
-    return `${all.length ? `<div class="card">${rows}</div>` : '<p class="hint" style="padding:4px">Noch kein Sprint. Ein Sprint gibt dieser Gewohnheit für eine feste Zeit einen eigenen Rhythmus und ein eigenes Ziel.</p>'}
-${canPlan ? `<button class="textbtn" style="padding:0 4px" data-action="sprint-new" data-id="${habit.id}">${icon.plus()}Sprint planen</button>` : '<p class="hint" style="padding:4px">Ein neuer Sprint geht, sobald der jetzige beendet ist.</p>'}`;
+    return `${all.length ? `<div class="card">${rows}</div>` : '<p class="hint u-pad-s">Noch kein Sprint. Ein Sprint gibt dieser Gewohnheit für eine feste Zeit einen eigenen Rhythmus und ein eigenes Ziel.</p>'}
+${canPlan ? `<button class="textbtn u-inset-s" data-action="sprint-new" data-id="${habit.id}">${icon.plus()}Sprint planen</button>` : '<p class="hint u-pad-s">Ein neuer Sprint geht, sobald der jetzige beendet ist.</p>'}`;
   }
   function noteList(app2, habit, entries) {
     const month = app2.ui.detailMonth;
@@ -1075,14 +1511,14 @@ ${canPlan ? `<button class="textbtn" style="padding:0 4px" data-action="sprint-n
     const unit = habit.type === "amount" ? (v) => ` · ${fmt(v)} ${esc(habit.unit)}` : () => "";
     const rows = notes.map((n) => `<button class="note" data-action="note" data-id="${habit.id}" data-day="${n.day}" aria-label="Notiz vom ${dayOfMonth(n.day)}. ${monthName(n.day)} bearbeiten"><span>${shortDate(n.day)}${unit(n.value)}</span><p>${esc(n.text)}</p></button>`).join("");
     const todayDone = valueOn(entries, app2.today) > 0;
-    return `<p class="label" style="padding:4px 4px 0">${monthLabel(month)}</p>
-${notes.length ? `<div class="card">${rows}</div>` : `<p class="hint" style="padding:4px">Keine Notizen im ${monthName(month)}. Nach dem Abhaken kannst du eine hinterlegen.</p>`}
-${todayDone ? `<button class="textbtn" style="padding:0 4px" data-action="note" data-id="${habit.id}" data-day="${app2.today}">${icon.plus()}Notiz für heute</button>` : ""}`;
+    return `<p class="label u-pad-top">${monthLabel(month)}</p>
+${notes.length ? `<div class="card">${rows}</div>` : `<p class="hint u-pad-s">Keine Notizen im ${monthName(month)}. Nach dem Abhaken kannst du eine hinterlegen.</p>`}
+${todayDone ? `<button class="textbtn u-inset-s" data-action="note" data-id="${habit.id}" data-day="${app2.today}">${icon.plus()}Notiz für heute</button>` : ""}`;
   }
   function gewohnheit(app2, id) {
     const habit = getHabit(app2.data, id);
     if (!habit) {
-      return `<div class="view"><div class="detail-top"><button data-action="go" data-route="heute">${icon.left()}Heute</button></div><div class="body"><p class="hint" style="padding:16px 8px">Diese Gewohnheit gibt es nicht mehr.</p></div></div>`;
+      return `<div class="view"><div class="detail-top"><button data-action="go" data-route="heute">${icon.left()}Heute</button></div><div class="body"><p class="hint u-pad-l">Diese Gewohnheit gibt es nicht mehr.</p></div></div>`;
     }
     const { today: today2 } = app2;
     const entries = entriesOf(app2.data, habit.id);
@@ -1099,11 +1535,11 @@ ${todayDone ? `<button class="textbtn" style="padding:0 4px" data-action="note" 
     const tab = app2.ui.detailTab;
     return `<div class="view">
 <div class="detail-top"><button data-action="go" data-route="heute">${icon.left()}Heute</button><button data-action="edit" data-id="${habit.id}">Bearbeiten</button></div>
-<div class="detail-head"><h1 class="title">${esc(habit.name)}</h1><p class="date" style="font-weight:400">${scheduleLabel(habit)}${goal}${habit.paused ? " · pausiert" : ""}</p></div>
-<div class="body gap20" style="padding:0 20px 24px">
+<div class="detail-head"><h1 class="title">${esc(habit.name)}</h1><p class="date u-plain">${scheduleLabel(habit)}${goal}${habit.paused ? " · pausiert" : ""}</p></div>
+<div class="body gap20 u-pad-page">
 ${sprintCard(app2, habit, entries)}
-<div class="kpis" style="padding:0 4px">${kpi(now, streakUnit(habit, now), "Aktuelle Serie")}${kpi(best, streakUnit(habit, best), "Längste Serie")}${third}</div>
-${facts.length ? `<p class="hint" style="font-size:14px;line-height:20px;padding:0 4px;margin-top:-8px">${facts.join(", ")}.</p>` : ""}
+<div class="kpis u-inset-s">${kpi(now, streakUnit(habit, now), "Aktuelle Serie")}${kpi(best, streakUnit(habit, best), "Längste Serie")}${third}</div>
+${facts.length ? `<p class="hint u-subline">${facts.join(", ")}.</p>` : ""}
 ${calendar(app2, habit, entries)}
 ${heat(app2, habit, entries)}
 <div class="stack">
@@ -1139,7 +1575,7 @@ ${tab === "sprints" ? sprintList(app2, habit, entries) : noteList(app2, habit, e
   }
   function emptyState2() {
     return `<div class="empty">
-<div class="ghost" aria-hidden="true"><div><i></i><b></b></div><div style="opacity:.7"><i></i><b></b></div><div style="opacity:.4"><i></i><b></b></div></div>
+<div class="ghost" aria-hidden="true"><div><i></i><b></b></div><div class="u-dim"><i></i><b></b></div><div class="u-faint"><i></i><b></b></div></div>
 <div class="empty-text"><h2>Noch keine Gewohnheit</h2><p>Leg die erste an. Ein Name genügt, alles Weitere kannst du später ändern.</p></div>
 <button class="primary" data-action="new">Erste Gewohnheit anlegen</button>
 </div>`;
@@ -1147,7 +1583,7 @@ ${tab === "sprints" ? sprintList(app2, habit, entries) : noteList(app2, habit, e
   function list(app2) {
     const { open, done, total } = todayList(app2.data, app2.ui.day);
     if (!total) {
-      return `<p class="hint" style="padding:8px">An diesem Tag steht nichts an.</p>
+      return `<p class="hint u-pad-m">An diesem Tag steht nichts an.</p>
 <button class="textbtn" data-action="new">${icon.plus()}Neue Gewohnheit</button>`;
     }
     const many = total > MANY;
@@ -1180,25 +1616,25 @@ ${doneBlock}
 ${body}
 <div class="picker-foot">
 <div class="seg small"><button data-action="pick-mode" data-mode="woche" aria-pressed="${week}">Woche</button><button data-action="pick-mode" data-mode="monat" aria-pressed="${!week}">Monat</button></div>
-${ui.day === app2.today ? "" : '<button class="textbtn" style="min-height:36px" data-action="pick-today">Zu heute</button>'}
+${ui.day === app2.today ? "" : '<button class="textbtn u-low" data-action="pick-today">Zu heute</button>'}
 </div>
 </div>`;
   }
   function matrix(app2) {
-    const { data, today: today2 } = app2;
+    const { data: data2, today: today2 } = app2;
     const days = monthDays(app2.ui.day);
-    const habits = data.habits.filter((h) => !h.paused);
+    const habits = data2.habits.filter((h) => !h.paused);
     const head = days.map((d) => `<div class="mhead${d === today2 ? " today" : ""}"><span>${WD_SHORT[weekday(d)][0]}</span><b>${dayOfMonth(d)}</b></div>`).join("");
     const rows = habits.map((h) => {
-      const entries = entriesOf(data, h.id);
+      const entries = entriesOf(data2, h.id);
       const cells = days.map((d) => {
         const s = cellState(h, entries, d, today2);
         return `<span class="mcell ${s}" title="${dayOfMonth(d)}.: ${CELL_LABEL[s]}"></span>`;
       }).join("");
       return `<div class="mrow"><p>${esc(h.name)}</p>${cells}</div>`;
     }).join("");
-    const full = days.map((d) => `<span>${d <= today2 && dayStatus(data, d).complete ? icon.check(14) : ""}</span>`).join("");
-    const count = days.filter((d) => d <= today2 && dayStatus(data, d).complete).length;
+    const full = days.map((d) => `<span>${d <= today2 && dayStatus(data2, d).complete ? icon.check(14) : ""}</span>`).join("");
+    const count = days.filter((d) => d <= today2 && dayStatus(data2, d).complete).length;
     return `<section class="wide" aria-label="Monatsraster">
 <h2>${monthLabel(app2.ui.day)}</h2>
 <div class="matrix-scroll"><div class="matrix" style="--days:${days.length}">
@@ -1210,15 +1646,15 @@ ${rows}
 </section>`;
   }
   function heute(app2) {
-    const { data, today: today2 } = app2;
+    const { data: data2, today: today2 } = app2;
     const day = app2.ui.day;
     const isToday = day === today2;
     const title = isToday ? "Heute" : WD_LONG[weekday(day)];
     const sub = isToday ? longDate(day) : `${dayOfMonth(day)}. ${monthLabel(day)}${day < today2 ? " · vergangen" : " · kommt noch"}`;
-    if (!data.habits.length) {
+    if (!data2.habits.length) {
       return `<div class="view"><header class="head"><p class="date">${longDate(today2)}</p><h1>Heute</h1></header><div class="body">${emptyState2()}</div></div>`;
     }
-    const { done, total } = todayList(data, day);
+    const { done, total } = todayList(data2, day);
     return `<div class="view split">
 <div class="pane">
 <header class="head">
@@ -1230,315 +1666,6 @@ ${total ? progress(done.length, total) : ""}
 </div>
 ${matrix(app2)}
 </div>`;
-  }
-
-  // src/core/training.js
-  var lines = (text) => String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 12).map((l) => l.slice(0, 300));
-  function emptyTraining() {
-    return { custom: [], videos: {}, plans: [], sessions: [], active: null };
-  }
-  function trainingOf(state) {
-    return { ...emptyTraining(), ...state.training ?? {} };
-  }
-  var change = (state, fn) => ({ ...state, training: fn(trainingOf(state)) });
-  function allExercises(state) {
-    return [...LIBRARY, ...trainingOf(state).custom].sort((a, b) => a.name.localeCompare(b.name, "de"));
-  }
-  function exerciseById(state, id) {
-    return LIBRARY.find((e) => e.id === id) ?? trainingOf(state).custom.find((e) => e.id === id) ?? null;
-  }
-  function exerciseName(state, id) {
-    return exerciseById(state, id)?.name ?? "Gelöschte Übung";
-  }
-  var isLink = (url) => /^https:\/\/\S+$/.test(String(url ?? "").trim());
-  function videoLink(state, exercise) {
-    const own = trainingOf(state).videos[exercise.id];
-    if (isLink(own)) return { kind: "own", url: own.trim(), own: true };
-    if (exercise.video) return { kind: "video", url: `https://www.youtube.com/watch?v=${exercise.video.id}`, title: exercise.video.title, own: false };
-    return { kind: "search", own: false, url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${exercise.name} Kurzhantel Ausführung`)}`, own: false };
-  }
-  function validateExercise(input) {
-    const errors = {};
-    if (!input.builtin) {
-      const name = String(input.name ?? "").trim();
-      if (!name) errors.name = "Gib der Übung einen Namen.";
-      if (name.length > 60) errors.name = "Der Name darf höchstens 60 Zeichen haben.";
-      if (!(input.tags?.length > 0)) errors.tags = "Wähle mindestens einen Körperbereich.";
-    }
-    const video2 = String(input.video ?? "").trim();
-    if (video2 && !isLink(video2)) errors.video = "Der Link muss mit https:// beginnen.";
-    return errors;
-  }
-  function saveExercise(state, input) {
-    return change(state, (t) => {
-      const id = input.id ?? newId();
-      const video2 = String(input.video ?? "").trim();
-      const videos = { ...t.videos };
-      if (video2) videos[id] = video2;
-      else delete videos[id];
-      if (input.builtin) return { ...t, videos };
-      const exercise = { id, name: String(input.name).trim(), tags: TAGS.filter((tag) => input.tags.includes(tag)), how: lines(input.how), tips: lines(input.tips) };
-      const custom = t.custom.some((e) => e.id === id) ? t.custom.map((e) => e.id === id ? exercise : e) : [...t.custom, exercise];
-      return { ...t, custom, videos };
-    });
-  }
-  function removeExercise(state, id) {
-    return change(state, (t) => {
-      const videos = { ...t.videos };
-      delete videos[id];
-      return { ...t, custom: t.custom.filter((e) => e.id !== id), videos };
-    });
-  }
-  function validatePlan(state, input) {
-    const errors = {};
-    if (!String(input.name ?? "").trim()) errors.name = "Gib dem Plan einen Namen.";
-    if (!(input.items?.length > 0)) errors.items = "Füge mindestens eine Übung hinzu.";
-    else if (input.items.some((i) => !exerciseById(state, i.exerciseId))) errors.items = "Wähle bei jeder Zeile eine Übung.";
-    else if (input.items.some((i) => !(Number.isInteger(i.sets) && i.sets >= 1 && i.sets <= 10))) errors.items = "Jede Übung braucht 1 bis 10 Sätze.";
-    return errors;
-  }
-  function savePlan(state, input) {
-    const plan = {
-      id: input.id ?? newId(),
-      name: String(input.name).trim(),
-      habitId: input.habitId ?? "",
-      video: /^[\w-]{11}$/.test(input.video ?? "") ? input.video : "",
-      // YouTube-Video, aus dem der Plan stammt
-      // Die letzte Übung kann nichts mehr an eine nächste binden.
-      items: input.items.map((i, k) => ({ id: i.id ?? newId(), exerciseId: i.exerciseId, sets: i.sets, link: Boolean(i.link) && k < input.items.length - 1 }))
-    };
-    return change(state, (t) => ({ ...t, plans: t.plans.some((p) => p.id === plan.id) ? t.plans.map((p) => p.id === plan.id ? plan : p) : [...t.plans, plan] }));
-  }
-  function removePlan(state, id) {
-    return change(state, (t) => ({ ...t, plans: t.plans.filter((p) => p.id !== id) }));
-  }
-  function planById(state, id) {
-    return trainingOf(state).plans.find((p) => p.id === id) ?? null;
-  }
-  function groupsOf(plan) {
-    const groups = [];
-    let open = null;
-    for (const item of plan.items) {
-      if (open) open.push(item);
-      else groups.push(open = [item]);
-      if (!item.link) open = null;
-    }
-    return groups;
-  }
-  function sequence(plan) {
-    const steps = [];
-    groupsOf(plan).forEach((group, g) => {
-      const rounds = Math.max(...group.map((i) => i.sets));
-      for (let n = 1; n <= rounds; n++) {
-        for (const item of group) {
-          if (n <= item.sets) steps.push({ ex: item.exerciseId, n, g });
-        }
-      }
-    });
-    return steps;
-  }
-  function planTotals(plan) {
-    return { exercises: plan.items.length, sets: plan.items.reduce((sum, i) => sum + i.sets, 0) };
-  }
-  function startSession(state, planId, day, now = Date.now()) {
-    const plan = planById(state, planId);
-    if (!plan || trainingOf(state).active) return state;
-    const sets = sequence(plan).map((s) => ({ ...s, w: null, r: null, note: "", done: false }));
-    return change(state, (t) => ({ ...t, active: { id: newId(), planId, planName: plan.name, day, start: now, end: null, sets } }));
-  }
-  function updateSet(state, index, patch) {
-    return change(state, (t) => !t.active ? t : { ...t, active: { ...t.active, sets: t.active.sets.map((s, i) => i === index ? { ...s, ...patch } : s) } });
-  }
-  function lastValues(state, exerciseId, n) {
-    const sessions = [...trainingOf(state).sessions].sort((a, b) => b.start - a.start);
-    for (const session of sessions) {
-      const mine = session.sets.filter((s) => s.ex === exerciseId && (s.w !== null || s.r !== null));
-      if (!mine.length) continue;
-      const hit = mine.find((s) => s.n === n) ?? mine[mine.length - 1];
-      return { w: hit.w, r: hit.r, note: hit.note ?? "", day: session.day };
-    }
-    return null;
-  }
-  function toggleSet(state, index) {
-    const set = trainingOf(state).active?.sets[index];
-    if (!set) return state;
-    if (set.done) return updateSet(state, index, { done: false });
-    const last = lastValues(state, set.ex, set.n);
-    return updateSet(state, index, { done: true, w: set.w ?? last?.w ?? null, r: set.r ?? last?.r ?? null });
-  }
-  function finishSession(state, now = Date.now()) {
-    return change(state, (t) => {
-      if (!t.active) return t;
-      const sets = t.active.sets.filter((s) => s.done || s.w !== null || s.r !== null).map((s) => ({ ...s, done: true }));
-      return { ...t, active: null, sessions: [...t.sessions, { ...t.active, sets, end: now }] };
-    });
-  }
-  function cancelSession(state) {
-    return change(state, (t) => ({ ...t, active: null }));
-  }
-  function removeSession(state, id) {
-    return change(state, (t) => ({ ...t, sessions: t.sessions.filter((s) => s.id !== id) }));
-  }
-  function sessionSummary(session, now = Date.now()) {
-    const done = session.sets.filter((s) => s.done);
-    return {
-      sets: done.length,
-      total: session.sets.length,
-      volume: done.reduce((sum, s) => sum + (s.w ?? 0) * (s.r ?? 0), 0),
-      minutes: Math.max(0, Math.round(((session.end ?? now) - session.start) / 6e4))
-    };
-  }
-  function lastSessionOf(state, planId) {
-    return trainingOf(state).sessions.filter((s) => s.planId === planId).sort((a, b) => b.start - a.start)[0] ?? null;
-  }
-  function clock(ms) {
-    const s = Math.max(0, Math.floor(ms / 1e3));
-    const two = (n) => String(n).padStart(2, "0");
-    const h = Math.floor(s / 3600);
-    return h ? `${h}:${two(Math.floor(s % 3600 / 60))}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
-  }
-
-  // src/core/export.js
-  var CSV_COLUMNS = ["Bereich", "Datum", "Gewohnheit", "Wert", "Einheit", "Ziel", "Rhythmus", "Notiz", "Plan", "Übung", "Satz", "Gewicht (kg)", "Wiederholungen", "Dauer (min)", "Bis", "Daten"];
-  var number = (n) => typeof n === "number" && Number.isFinite(n) ? String(n).replace(".", ",") : "";
-  function csvCell(value) {
-    let text = value === null || value === void 0 ? "" : String(value);
-    if (typeof value === "string" && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-    return /[";\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-  }
-  function exportRows(state) {
-    const rows = [];
-    const add = (row2) => rows.push(CSV_COLUMNS.map((column) => row2[column] ?? ""));
-    const habits = [...state.habits].sort((a, b) => (a.pos ?? 0) - (b.pos ?? 0));
-    for (const h of habits) {
-      add({ Bereich: "Gewohnheit", Datum: h.createdAt, Gewohnheit: h.name, Einheit: h.unit, Ziel: number(h.target), Rhythmus: scheduleText(h.schedule), Notiz: h.paused ? "pausiert" : "" });
-    }
-    for (const h of habits) {
-      for (const day of Object.keys(state.entries[h.id] ?? {}).sort()) {
-        const entry = state.entries[h.id][day];
-        add({ Bereich: "Eintrag", Datum: day, Gewohnheit: h.name, Wert: number(entry.v), Einheit: h.unit, Notiz: entry.n });
-      }
-    }
-    for (const h of habits) {
-      for (const s of [...h.sprints ?? []].sort((a, b) => a.start.localeCompare(b.start))) {
-        const schedule = sprintSchedule(s);
-        add({ Bereich: "Sprint", Datum: s.start, Gewohnheit: h.name, Wert: number(s.days), Einheit: "Tage", Ziel: number(s.target), Rhythmus: schedule ? scheduleText(schedule) : scheduleText(h.schedule), Notiz: s.endedAt ? "vorzeitig beendet" : "", Bis: s.endedAt ?? sprintEnd(s) });
-      }
-    }
-    const training2 = trainingOf(state);
-    for (const plan of training2.plans) {
-      plan.items.forEach((item, i) => {
-        const inSuperset = item.link || plan.items[i - 1]?.link;
-        add({ Bereich: "Plan", Plan: plan.name, Übung: exerciseName(state, item.exerciseId), Satz: number(item.sets), Notiz: inSuperset ? "Supersatz" : "" });
-      });
-    }
-    for (const session of [...training2.sessions].sort((a, b) => a.start - b.start)) {
-      add({ Bereich: "Training", Datum: session.day, Plan: session.planName, Satz: number(session.sets.length), "Dauer (min)": number(Math.max(0, Math.round((session.end - session.start) / 6e4))) });
-      for (const set of session.sets) {
-        add({ Bereich: "Satz", Datum: session.day, Plan: session.planName, Übung: exerciseName(state, set.ex), Satz: number(set.n), "Gewicht (kg)": number(set.w), Wiederholungen: number(set.r), Notiz: set.note });
-      }
-    }
-    return rows;
-  }
-  var CHUNK = 3e4;
-  var MARK = "B64:";
-  function toBase64(text) {
-    let binary = "";
-    for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
-    return btoa(binary);
-  }
-  function fromBase64(code) {
-    return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(code), (c) => c.charCodeAt(0)));
-  }
-  function backupRows(state, now) {
-    const code = toBase64(JSON.stringify({ app: "habit-tracker", exportedAt: now, state }));
-    const parts = [];
-    for (let i = 0; i < code.length; i += CHUNK) parts.push(code.slice(i, i + CHUNK));
-    return parts.map((part, i) => CSV_COLUMNS.map((column) => ({ Bereich: "Sicherung", Wert: String(i + 1), Ziel: String(parts.length), Notiz: i === 0 ? "Nicht ändern: Diese Zeilen braucht die App zum Wiederherstellen." : "", Daten: MARK + part })[column] ?? ""));
-  }
-  function exportCsv(state, now = Date.now()) {
-    return `\uFEFF${[CSV_COLUMNS, ...exportRows(state), ...backupRows(state, now)].map((row2) => row2.map(csvCell).join(";")).join("\r\n")}\r
-`;
-  }
-  function parseCsv(text) {
-    const rows = [];
-    let row2 = [];
-    let field = "";
-    let quoted = false;
-    const src = text.replace(/^\uFEFF/, "");
-    for (let i = 0; i < src.length; i++) {
-      const c = src[i];
-      if (quoted) {
-        if (c === '"' && src[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else if (c === '"') quoted = false;
-        else field += c;
-      } else if (c === '"') quoted = true;
-      else if (c === ";") {
-        row2.push(field);
-        field = "";
-      } else if (c === "\n" || c === "\r") {
-        if (c === "\r" && src[i + 1] === "\n") i++;
-        row2.push(field);
-        field = "";
-        rows.push(row2);
-        row2 = [];
-      } else field += c;
-    }
-    if (field !== "" || row2.length) {
-      row2.push(field);
-      rows.push(row2);
-    }
-    return rows;
-  }
-  function parseBackup(text) {
-    const fail = (error) => ({ error });
-    if (typeof text !== "string" || text.length > 2e7) return fail("Die Datei ist zu groß oder nicht lesbar.");
-    const rows = parseCsv(text);
-    const head = rows[0] ?? [];
-    const at = (name) => head.indexOf(name);
-    if (at("Bereich") < 0 || at("Daten") < 0) return fail("Das ist keine Sicherung aus dieser App.");
-    const parts = rows.filter((r) => r[at("Bereich")] === "Sicherung").sort((a, b) => Number(a[at("Wert")]) - Number(b[at("Wert")]));
-    if (!parts.length) return fail("In der Datei fehlt der Teil zum Wiederherstellen. Nimm die Datei so, wie die App sie exportiert hat.");
-    if (parts.length !== Number(parts[0][at("Ziel")]) || parts.some((r) => !String(r[at("Daten")]).startsWith(MARK))) return fail("Die Sicherung ist unvollständig oder wurde verändert.");
-    let payload;
-    try {
-      payload = JSON.parse(fromBase64(parts.map((r) => r[at("Daten")].slice(MARK.length)).join("")));
-    } catch {
-      return fail("Die Sicherung ist beschädigt und lässt sich nicht lesen.");
-    }
-    if (payload?.app !== "habit-tracker" || !Array.isArray(payload.state?.habits)) return fail("Das ist keine Sicherung aus dieser App.");
-    const state = normalize(payload.state);
-    const counts = {
-      habits: state.habits.length,
-      entries: Object.values(state.entries).reduce((sum, days) => sum + Object.keys(days).length, 0),
-      plans: state.training.plans.length,
-      sessions: state.training.sessions.length
-    };
-    return { state, exportedAt: typeof payload.exportedAt === "number" ? payload.exportedAt : null, counts };
-  }
-  var exportFilename = (day) => `habit-tracker-sicherung-${day}.csv`;
-
-  // src/ui/files.js
-  async function saveFile(filename, text, type = "text/csv;charset=utf-8") {
-    try {
-      const downloads = await globalThis.claude?.use?.("downloads");
-      if (downloads) {
-        await downloads.save({ filename, data: text });
-        return true;
-      }
-      if (globalThis.claude?.use) return false;
-      const url = URL.createObjectURL(new Blob([text], { type }));
-      const link = Object.assign(document.createElement("a"), { href: url, download: filename });
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1e4);
-      return true;
-    } catch {
-      return false;
-    }
   }
 
   // src/ui/install.js
@@ -1611,38 +1738,6 @@ ${matrix(app2)}
       }
     }
     return { start, request, status: () => state };
-  }
-
-  // src/ui/update.js
-  function createUpdater(onChange) {
-    const build = globalThis.__BUILD__ ?? null;
-    let state = "idle";
-    const set = (next) => {
-      state = next;
-      onChange();
-    };
-    async function run() {
-      if (!build || state === "checking" || state === "loading") return;
-      set("checking");
-      let latest;
-      try {
-        const response = await fetch(`version.json?t=${Date.now()}`, { cache: "no-store" });
-        if (!response.ok) throw new Error(String(response.status));
-        latest = await response.json();
-      } catch {
-        return set("offline");
-      }
-      if (latest.stamp === build.stamp) return set("current");
-      set("loading");
-      try {
-        const registration = await navigator.serviceWorker?.getRegistration();
-        await registration?.update();
-        for (const key of await caches.keys()) await caches.delete(key);
-      } catch {
-      }
-      location.reload();
-    }
-    return { run, status: () => ({ available: Boolean(build), time: build?.time ?? null, state }) };
   }
 
   // src/ui/sheets.js
@@ -1719,7 +1814,7 @@ ${sheet.error ? `<p class="error" role="alert">${sheet.error}</p>` : ""}</div>
 <div class="sheet-head"><h1 id="note-title">${esc(habit.name)}</h1><p class="date">${when} · erledigt</p></div>
 <div class="field"><label for="f-note">Notiz</label>
 <textarea class="input" id="f-note" data-field="note" maxlength="500" placeholder="Wie lief es?">${esc(sheet.text)}</textarea>
-<p class="hint" style="padding:0 8px">Die Notiz steht später in der Gewohnheit unter „Notizen“.</p></div>
+<p class="hint u-inset">Die Notiz steht später in der Gewohnheit unter „Notizen“.</p></div>
 <button type="submit" class="primary">Notiz speichern</button>
 ${sheet.had ? '<button type="button" class="secondary danger" data-action="note-delete">Notiz löschen</button>' : ""}
 <button type="button" class="secondary" data-action="close">Abbrechen</button>
@@ -1760,7 +1855,7 @@ ${sheet.had ? '<button type="button" class="secondary danger" data-action="note-
     const mode = (m, label) => `<button type="button" data-action="sprint-mode" data-mode="${m}" aria-pressed="${d.startMode === m}">${label}</button>`;
     return `<div class="layer" data-action="backdrop"><form class="page" data-form="sprint" role="dialog" aria-modal="true" aria-labelledby="sprint-title" novalidate>
 <div class="page-top"><button type="button" data-action="close">Abbrechen</button></div>
-<div class="page-title"><h1 class="title" id="sprint-title">Sprint planen</h1><p class="date" style="font-weight:400">für ${esc(habit.name)} · sonst ${scheduleLabel(habit)}</p></div>
+<div class="page-title"><h1 class="title" id="sprint-title">Sprint planen</h1><p class="date u-plain">für ${esc(habit.name)} · sonst ${scheduleLabel(habit)}</p></div>
 <div class="page-body">
 <div class="field"><label for="f-days">Dauer</label>
 <div class="chips four">${[7, 14, 21, 30].map(chip).join("")}</div>
@@ -1803,34 +1898,34 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     var _a;
     const state = emptyState();
     const habits = [];
-    for (const { data } of docs) {
-      if (data?.kind === "habit" && typeof data.id === "string" && typeof data.name === "string" && data.schedule?.kind) {
-        const { kind, ...habit } = data;
+    for (const { data: data2 } of docs) {
+      if (data2?.kind === "habit" && typeof data2.id === "string" && typeof data2.name === "string" && data2.schedule?.kind) {
+        const { kind, ...habit } = data2;
         habits.push(habit);
       }
-      if (data?.kind === "settings" && ["system", "light", "dark"].includes(data.theme)) state.settings.theme = data.theme;
+      if (data2?.kind === "settings" && ["system", "light", "dark"].includes(data2.theme)) state.settings.theme = data2.theme;
     }
     habits.sort((a, b) => (a.pos ?? 0) - (b.pos ?? 0) || a.name.localeCompare(b.name, "de"));
     const ids = new Set(habits.map((h) => h.id));
     const entries = {};
-    for (const { data } of docs) {
-      if (data?.kind !== "entries" || !ids.has(data.habitId) || typeof data.days !== "object") continue;
-      Object.assign(entries[_a = data.habitId] ?? (entries[_a] = {}), data.days);
+    for (const { data: data2 } of docs) {
+      if (data2?.kind !== "entries" || !ids.has(data2.habitId) || typeof data2.days !== "object") continue;
+      Object.assign(entries[_a = data2.habitId] ?? (entries[_a] = {}), data2.days);
     }
     const training2 = state.training;
     const pos = /* @__PURE__ */ new Map();
-    docs.forEach(({ data }, i) => {
-      if (data?.kind === "training") {
-        if (Array.isArray(data.custom)) training2.custom = data.custom.filter((e) => e && typeof e.id === "string");
-        if (data.videos && typeof data.videos === "object") training2.videos = data.videos;
+    docs.forEach(({ data: data2 }, i) => {
+      if (data2?.kind === "training") {
+        if (Array.isArray(data2.custom)) training2.custom = data2.custom.filter((e) => e && typeof e.id === "string");
+        if (data2.videos && typeof data2.videos === "object") training2.videos = data2.videos;
       }
-      if (data?.kind === "plan" && typeof data.id === "string" && Array.isArray(data.items)) {
-        const { kind, ...plan } = data;
+      if (data2?.kind === "plan" && typeof data2.id === "string" && Array.isArray(data2.items)) {
+        const { kind, ...plan } = data2;
         training2.plans.push(plan);
         pos.set(plan.id, i);
       }
-      if (data?.kind === "session" && typeof data.id === "string" && Array.isArray(data.sets)) {
-        const { kind, ...session } = data;
+      if (data2?.kind === "session" && typeof data2.id === "string" && Array.isArray(data2.sets)) {
+        const { kind, ...session } = data2;
         if (session.end) training2.sessions.push(session);
         else if (!training2.active || session.start > training2.active.start) training2.active = session;
       }
@@ -1842,8 +1937,8 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
   function diffDocs(before, after) {
     const sets = [];
     const deletes = [];
-    for (const [id, data] of after) {
-      if (!before.has(id) || JSON.stringify(before.get(id)) !== JSON.stringify(data)) sets.push({ id, data });
+    for (const [id, data2] of after) {
+      if (!before.has(id) || JSON.stringify(before.get(id)) !== JSON.stringify(data2)) sets.push({ id, data: data2 });
     }
     for (const id of before.keys()) {
       if (!after.has(id)) deletes.push(id);
@@ -1873,7 +1968,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     }
     function push(before, after) {
       const { sets, deletes } = diffDocs(stateToDocs(before), stateToDocs(after));
-      for (const { id, data } of sets) write(id, () => collection.doc(id).set(data));
+      for (const { id, data: data2 } of sets) write(id, () => collection.doc(id).set(data2));
       for (const id of deletes) write(id, () => collection.doc(id).delete());
     }
     function onSnapshot(snap) {
@@ -2368,17 +2463,17 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
   // src/ui/uebersicht.js
   var active2 = (app2) => app2.data.habits.filter((h) => !h.paused);
   function nav(prevAction, nextAction, label, nextDisabled, prevLabel, nextLabel) {
-    return `<div style="display:flex">
+    return `<div class="u-flex">
 <button class="iconbtn" data-action="${prevAction}" aria-label="${prevLabel}">${icon.left(22)}</button>
 <button class="iconbtn" data-action="${nextAction}" aria-label="${nextLabel}"${nextDisabled ? " disabled" : ""}>${icon.right(22)}</button>
 </div>`;
   }
   function weekView(app2) {
-    const { data, today: today2 } = app2;
+    const { data: data2, today: today2 } = app2;
     const days = weekDays(app2.ui.week);
     const head = days.map((d, i) => `<div class="dayhead${d === today2 ? " today" : ""}"><span>${WD_SHORT[i]}</span><b>${dayOfMonth(d)}</b></div>`).join("");
     const rows = active2(app2).map((h) => {
-      const entries = entriesOf(data, h.id);
+      const entries = entriesOf(data2, h.id);
       const meta = weeklyOn(h, days[0]) ? `${weekDoneCount(h, entries, days[0])} von ${scheduleOn(h, days[0]).times} in der Woche` : streakText(h, entries, today2);
       const cells = days.map((d, i) => {
         const s = cellState(h, entries, d, today2);
@@ -2387,7 +2482,7 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
       return `<div class="hrow"><div class="hrow-head"><button class="hrow-name" data-action="open" data-id="${h.id}">${esc(h.name)}</button><p class="hrow-meta">${esc(meta)}</p></div><div class="grid7">${cells}</div>${days.some((d) => activeSprint(h, d)) ? '<div class="sprintline" role="img" aria-label="In dieser Woche läuft ein Sprint"></div>' : ""}</div>`;
     }).join("");
     const totals = days.map((d) => {
-      const s = dayStatus(data, d);
+      const s = dayStatus(data2, d);
       if (d > today2 || !s.due) return "<span></span>";
       return `<span class="num${s.complete ? " full" : ""}">${s.done}/${s.due}</span>`;
     }).join("");
@@ -2395,12 +2490,12 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
 <div class="totals"><div class="grid7">${totals}</div><p class="hint">Tägliche Gewohnheiten je Tag. Wochenziele zählen in ihrer Zeile.</p></div></div>`;
   }
   function monthView(app2) {
-    const { data, today: today2 } = app2;
+    const { data: data2, today: today2 } = app2;
     const month = app2.ui.month;
     let complete = 0;
     const cells = monthGrid(month).map((d) => {
       if (!d) return "<div></div>";
-      const s = dayStatus(data, d);
+      const s = dayStatus(data2, d);
       let cls = "plain";
       if (d > today2) cls = "future";
       else if (s.complete) {
@@ -2411,14 +2506,14 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
       const label = d > today2 ? "kommt noch" : s.due ? `${s.done} von ${s.due} erledigt` : "nichts fällig";
       return `<div class="calcell ${cls}${d === today2 ? " is-today" : ""}" aria-label="${dayOfMonth(d)}. ${monthName(d)}: ${label}">${dayOfMonth(d)}</div>`;
     }).join("");
-    const lines2 = active2(app2).map((h) => `<div><p>${esc(h.name)}</p><p class="num">${monthText(h, entriesOf(data, h.id), month, today2)}</p></div>`).join("");
+    const lines2 = active2(app2).map((h) => `<div><p>${esc(h.name)}</p><p class="num">${monthText(h, entriesOf(data2, h.id), month, today2)}</p></div>`).join("");
     return `<div class="cal">
 <div class="grid7">${WD_SHORT.map((w) => `<span class="wd">${w}</span>`).join("")}</div>
 <div class="grid7">${cells}</div>
 <div class="legend"><span><i class="done"></i>Komplett</span><span><i class="partial"></i>Teilweise</span><span><i class="missed"></i>Unter der Hälfte</span></div>
 </div>
-<div class="stack" style="margin-top:8px">
-<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:0 8px"><h2 class="label" style="padding:0">Im ${monthName(month)}</h2><p class="hint">${complete === 1 ? "1 kompletter Tag" : `${complete} komplette Tage`}</p></div>
+<div class="stack u-mt">
+<div class="u-between"><h2 class="label u-flush">Im ${monthName(month)}</h2><p class="hint">${complete === 1 ? "1 kompletter Tag" : `${complete} komplette Tage`}</p></div>
 <div class="card lines">${lines2}</div>
 </div>`;
   }
@@ -2427,11 +2522,11 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
     const days = weekDays(app2.ui.week);
     const sub = isWeek ? `KW ${isoWeek(app2.ui.week)} · ${dayOfMonth(days[0])}.${monthName(days[0]) === monthName(days[6]) ? "" : ` ${monthName(days[0])}`} bis ${dayOfMonth(days[6])}. ${monthName(days[6])}` : monthLabel(app2.ui.month);
     const controls = isWeek ? nav("week-prev", "week-next", "", false, "Vorige Woche", "Nächste Woche") : nav("month-prev", "month-next", "", false, "Voriger Monat", "Nächster Monat");
-    const body = !active2(app2).length ? '<p class="hint" style="padding:8px">Sobald du eine Gewohnheit angelegt hast, siehst du hier Woche und Monat.</p>' : isWeek ? weekView(app2) : monthView(app2);
+    const body = !active2(app2).length ? '<p class="hint u-pad-m">Sobald du eine Gewohnheit angelegt hast, siehst du hier Woche und Monat.</p>' : isWeek ? weekView(app2) : monthView(app2);
     return `<div class="view">
-<header class="head" style="padding-right:12px"><div class="head-row"><div><p class="date">${sub}</p><h1>Übersicht</h1></div>${controls}</div></header>
-<div class="body gap20" style="gap:16px">
-<div class="seg" style="margin:0 4px"><button data-action="mode" data-mode="woche" aria-pressed="${isWeek}">Woche</button><button data-action="mode" data-mode="monat" aria-pressed="${!isWeek}">Monat</button></div>
+<header class="head u-pr"><div class="head-row"><div><p class="date">${sub}</p><h1>Übersicht</h1></div>${controls}</div></header>
+<div class="body gap20 u-gap-m">
+<div class="seg u-mx-s"><button data-action="mode" data-mode="woche" aria-pressed="${isWeek}">Woche</button><button data-action="mode" data-mode="monat" aria-pressed="${!isWeek}">Monat</button></div>
 ${body}
 </div></div>`;
   }
@@ -2453,9 +2548,9 @@ ${body}
   var snackTimer = null;
   var sync = createSync({
     getState: () => app.data,
-    setState: (data) => {
-      app.data = data;
-      app.persistent = store.save(data);
+    setState: (data2) => {
+      app.data = data2;
+      app.persistent = store.save(data2);
     },
     onChange: () => {
       app.sync = sync.status();
@@ -2469,11 +2564,6 @@ ${body}
     render();
   });
   app.install = install.status();
-  var updater = createUpdater(() => {
-    app.update = updater.status();
-    render();
-  });
-  app.update = updater.status();
   function parseHash(hash) {
     const name = hash.replace(/^#/, "");
     if (name === "uebersicht" || name === "einstellungen" || name === "training") return { name };
@@ -2543,7 +2633,7 @@ ${bannerHtml()}
   }
   function renderLayer(focusSelector) {
     const sheet = app.ui.sheet;
-    const draw = { habit: habitForm, amount: amountSheet, note: noteSheet, sprint: sprintForm, restore: restoreSheet, ...training.sheets };
+    const draw = { habit: habitForm, amount: amountSheet, note: noteSheet, sprint: sprintForm, ...data.sheets, ...training.sheets };
     layer.innerHTML = sheet ? draw[sheet.kind](app, sheet) : "";
     document.body.style.overflow = sheet ? "hidden" : "";
     if (sheet && focusSelector) {
@@ -2594,6 +2684,7 @@ ${bannerHtml()}
     app.ui.sheet = null;
     renderLayer();
   }
+  var data = createDataController({ app, apply, flushQuiet, go, render, openSheet, closeSheet, showSnack });
   var training = createTrainingController({ app, root, apply, applyQuiet, flushQuiet, render, renderLayer, openSheet, closeSheet, showSnack });
   function setValue(habit, day, value, verb, note) {
     const entries = entriesOf(app.data, habit.id);
@@ -2746,22 +2837,7 @@ ${bannerHtml()}
     "pick-prev": () => pickShift(-1),
     "pick-next": () => pickShift(1),
     install: () => install.request(),
-    update: () => updater.run(),
-    "restore-yes": () => {
-      const restored = app.ui.sheet?.state;
-      if (!restored) return;
-      closeSheet();
-      app.ui.openNotes = [];
-      showSnack("Sicherung wiederhergestellt");
-      apply(() => restored);
-      go({ name: "heute" });
-    },
-    export: async () => {
-      flushQuiet();
-      const saved = await saveFile(exportFilename(app.today), exportCsv(app.data));
-      showSnack(saved ? "Sicherung exportiert" : "Die Sicherung konnte hier nicht gespeichert werden");
-      render();
-    },
+    ...data.actions,
     ...training.actions,
     fold: () => {
       app.ui.showDone = !app.ui.showDone;
@@ -2883,17 +2959,7 @@ ${bannerHtml()}
       layer.querySelectorAll('[data-action="sprint-days"]').forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.days === sheet.draft.len)));
     }
   });
-  async function readBackup(input) {
-    const file = input.files?.[0];
-    input.value = "";
-    if (!file) return;
-    const result = file.size > 2e7 ? { error: "Die Datei ist zu groß." } : parseBackup(await file.text().catch(() => null));
-    openSheet({ kind: "restore", name: file.name, ...result }, '[data-action="close"]');
-  }
-  document.addEventListener("change", (event) => {
-    if (event.target.dataset?.change === "restore-file") readBackup(event.target);
-    else training.onChange(event);
-  });
+  document.addEventListener("change", (event) => data.onChange(event) || training.onChange(event));
   var forms = { habit: saveHabit, amount: saveAmount, note: () => saveNote(app.ui.sheet.text), sprint: saveSprint, ...training.forms };
   document.addEventListener("submit", (event) => {
     event.preventDefault();

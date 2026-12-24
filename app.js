@@ -1669,6 +1669,7 @@ ${body}
     return habit.type === "amount" ? ["cardio", "steps", "strength"] : ["cardio", "strength"];
   }
   var FALLBACK_KIND = "Cardio allgemein";
+  var CARDIO_KINDS_DEFAULT = ["Crosstrainer", "Laufband gehen", "Rudern", "Radfahren", FALLBACK_KIND];
   var KINDS = [
     [/strength|weight/, "kraft"],
     [/yoga|pilates|breath|meditat|stretch|flexib|mobility/, null],
@@ -1753,7 +1754,7 @@ ${body}
     const cardio = summarizeActivities(activities);
     const habits = state.habits.filter((h) => h.garmin === "cardio" && !h.paused);
     if (!habits.length) return [];
-    return Object.keys(cardio).filter((day) => cardio[day].window && cardio[day].cardioMinutes >= 1 && habits.some((h) => day >= h.createdAt && !state.entries[h.id]?.[day]?.hs?.length)).sort().reverse().slice(0, limit).map((day) => ({ day, window: cardio[day].window }));
+    return Object.keys(cardio).filter((day) => cardio[day].window && cardio[day].cardioMinutes >= 1 && habits.some((h) => !state.entries[h.id]?.[day]?.hs?.length)).sort().reverse().slice(0, limit).map((day) => ({ day, window: cardio[day].window }));
   }
   function stepsByDay(steps) {
     const out = {};
@@ -1818,7 +1819,6 @@ ${body}
       const mine = { ...entries[habit.id] };
       let changed = false;
       for (const day of days) {
-        if (day < habit.createdAt) continue;
         const found = valueFor(habit, habit.garmin, day, cardio, stepDays, heart);
         if (!found) continue;
         const old = mine[day];
@@ -1834,6 +1834,10 @@ ${body}
       if (changed) entries = { ...entries, [habit.id]: mine };
     }
     return { state: entries === state.entries ? state : { ...state, entries }, written };
+  }
+  function ensureCardioChoice(state, now = Date.now()) {
+    if (!state.habits.some((h) => h.garmin === "cardio" && !h.choice)) return state;
+    return { ...state, habits: state.habits.map((h) => h.garmin === "cardio" && !h.choice ? { ...h, choice: { label: "Art", options: [...CARDIO_KINDS_DEFAULT] }, updatedAt: now } : h) };
   }
 
   // src/ui/garmin-view.js
@@ -2875,7 +2879,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
         status.heartNote = heartFailed === 404 && relay ? "Der Pulsverlauf braucht die neue Fassung der Zwischenstation." : heartFailed ? "Der Pulsverlauf konnte nicht für alle Tage geladen werden." : need.length === HEART_PER_SYNC ? "Weitere Pulsverläufe folgen beim nächsten Abgleich." : "";
         let written = 0;
         apply2((state) => {
-          const result = importGarmin(state, { ...data2, heart });
+          const result = importGarmin(ensureCardioChoice(state), { ...data2, heart });
           written = result.written;
           return result.state;
         });

@@ -1560,11 +1560,13 @@
   function garminBlock(app2) {
     const g = app2.garmin;
     if (!g?.available) return "";
-    const error = g.error ? `<p class="error" role="alert">${esc(g.error)}</p>` : "";
+    const error = g.error ? `<p class="error" id="garmin-error" role="alert">${esc(g.error)}</p>` : "";
+    const showButton = `<button type="button" class="textbtn" data-action="garmin-show" aria-pressed="${g.show}">${g.show ? "Schlüssel verbergen" : "Schlüssel anzeigen"}</button>`;
     if (!g.connected) {
       return `<div class="stack"><h2 class="label">Garmin</h2>
 <div class="field"><label for="garmin-key">Persönlicher API-Schlüssel</label>
-<input class="input" id="garmin-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="4000"></div>
+${g.show ? `<textarea class="input keybox" id="garmin-key" rows="9" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="4000">${esc(g.draft)}</textarea>` : `<input class="input" id="garmin-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="4000" value="${esc(g.draft)}">`}
+${showButton}</div>
 ${error}
 <button class="secondary" data-action="garmin-connect"${g.busy ? " disabled" : ""}>${g.busy ? "Verbinde …" : "Verbinden und testen"}</button>
 <p class="hint u-inset">Den Schlüssel erzeugst du in Garmin Connect im Browser. Er bleibt auf diesem Gerät und steht nicht in der Datensicherung. Die App liest damit nur, sie ändert bei Garmin nichts.</p></div>`;
@@ -1572,6 +1574,8 @@ ${error}
     const when = g.last ? new Date(g.last).toLocaleString("de-DE", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "noch nie";
     return `<div class="stack"><h2 class="label">Garmin</h2>
 <div class="card lines"><div><p class="u-nowrap">Verbunden</p><p class="hint u-right">Zuletzt abgeglichen: ${when}</p></div></div>
+${g.show ? `<p class="keytext">${esc(g.shownKey)}</p>` : ""}
+${showButton}
 ${error}
 <button class="secondary" data-action="garmin-sync"${g.busy ? " disabled" : ""}>${g.busy ? "Gleiche ab …" : "Jetzt abgleichen"}</button>
 <p class="hint u-inset">Holt Aktivitäten und Schritte der letzten zwei Wochen. Das passiert auch von selbst, wenn du die App öffnest.</p>
@@ -2443,7 +2447,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
   }
   function createGarminController({ app: app2, apply: apply2, render: render2, showSnack: showSnack2, storage, available }) {
     let saved = available ? readSaved(storage) : null;
-    const status = { available, connected: Boolean(saved), busy: false, error: "", last: saved?.last ?? 0, preview: null, written: null };
+    const status = { available, connected: Boolean(saved), busy: false, error: "", last: saved?.last ?? 0, preview: null, written: null, draft: "", show: false, shownKey: "" };
     app2.garmin = status;
     function persist() {
       try {
@@ -2476,7 +2480,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
         const data2 = await fetchRange(saved.token, addDays(app2.today, -DAYS_BACK), app2.today);
         saved.last = Date.now();
         persist();
-        Object.assign(status, { connected: true, last: saved.last, preview: preview(data2) });
+        Object.assign(status, { connected: true, last: saved.last, preview: preview(data2), draft: "", show: false, shownKey: "" });
         if (first && !app2.data.habits.some((h) => h.garmin)) {
           apply2((state) => state.habits.reduce((s, h) => suggestSource(h) ? setGarminSource(s, h.id, suggestSource(h)) : s, state));
         }
@@ -2489,7 +2493,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
         status.written = written;
         if (!quiet) showSnack2(written ? `Garmin abgeglichen · ${written} ${written === 1 ? "Tag" : "Tage"} eingetragen` : "Garmin abgeglichen · nichts Neues");
       } catch (error) {
-        status.error = MESSAGES[error?.kind] ?? MESSAGES.server;
+        status.error = (MESSAGES[error?.kind] ?? MESSAGES.server) + (error?.status ? ` (Antwort ${error.status})` : "");
         if (saved && error?.kind === "key") {
           saved = { ...saved, token: "", exp: 0 };
           persist();
@@ -2501,7 +2505,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     }
     const actions2 = {
       "garmin-connect": () => {
-        const key = document.getElementById("garmin-key")?.value.trim() ?? "";
+        const key = status.draft.replace(/\s+/g, "");
         if (key.length < 8) {
           status.error = "Trag den Schlüssel aus Garmin Connect ein.";
           render2();
@@ -2510,10 +2514,16 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
         sync2(key);
       },
       "garmin-sync": () => sync2(),
+      // Anzeigen oder verbergen: beim Eintragen der getippte, danach der hinterlegte Schlüssel.
+      "garmin-show": () => {
+        status.show = !status.show;
+        status.shownKey = status.show && status.connected ? saved?.key ?? "" : "";
+        render2();
+      },
       "garmin-remove": () => {
         saved = null;
         persist();
-        Object.assign(status, { connected: false, error: "", last: 0, preview: null, written: null });
+        Object.assign(status, { connected: false, error: "", last: 0, preview: null, written: null, draft: "", show: false, shownKey: "" });
         showSnack2("Schlüssel entfernt");
         render2();
       }
@@ -2525,10 +2535,19 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       if (el.value && status.connected) sync2(void 0, true);
       return true;
     }
+    function onInput(event) {
+      if (event.target.id !== "garmin-key") return false;
+      status.draft = event.target.value;
+      if (status.error) {
+        status.error = "";
+        document.getElementById("garmin-error")?.remove();
+      }
+      return true;
+    }
     function auto() {
       if (status.connected && !status.busy && navigator.onLine !== false && Date.now() - status.last > AUTO_EVERY_MS) sync2(void 0, true);
     }
-    return { actions: actions2, onChange, auto };
+    return { actions: actions2, onChange, onInput, auto };
   }
 
   // src/ui/sync.js
@@ -3784,7 +3803,7 @@ ${bannerHtml()}
     actions[el.dataset.action]?.(el, event);
   });
   document.addEventListener("input", (event) => {
-    if (training.onInput(event)) return;
+    if (training.onInput(event) || garmin.onInput(event)) return;
     const field = event.target.dataset?.field;
     const sheet = app.ui.sheet;
     if (!field || !sheet) return;

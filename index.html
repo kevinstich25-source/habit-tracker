@@ -799,6 +799,20 @@ button.kcard { text-align: left; align-items: stretch; }
   .sstat { font-size: 13px; }
 }
 
+/* ---------- Liste der eingebauten Lebensmittel ---------- */
+.crow { padding: 10px 16px; display: flex; flex-direction: column; gap: 2px; }
+.crow + .crow { border-top: 1px solid var(--line); }
+.crow > p:first-child { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.crow b { font-size: 16px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
+.crow > p:first-child span { flex: none; font-size: 14px; color: var(--ink-2); }
+
+/* ---------- Gewicht ---------- */
+.wline { font-size: 15px; line-height: 22px; }
+.card.pad { padding: 6px 12px; }
+.wtable td, .wtable thead th { white-space: nowrap; }
+.wtable th small { display: block; color: var(--ink-2); font-size: 12px; font-weight: 400; }
+@media (max-width: 350px) { .kview .seg button { font-size: 14px; } }
+
 /* Kleine Helfer für Abstände und Ausrichtung. Sie stehen zuletzt und setzen sich durch (wie früher die Angaben
    direkt am Element), damit ein Baustein an einer einzelnen Stelle abweichen kann, ohne eine eigene Regel zu brauchen. */
 .u-inset { padding: 0 8px !important; }

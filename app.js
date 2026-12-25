@@ -1439,6 +1439,8 @@
       return { day, value: e.v, kind: e.c ?? "", hr: e.hr ?? 0, max: e.hm ?? 0, moderate: e.im ?? 0, vigorous: e.iv ?? 0, total: (e.im ?? 0) + 2 * (e.iv ?? 0), series: e.hs ?? [] };
     });
   }
+
+  // src/core/dashboard.js
   function dashboardHabits(state) {
     const live = state.habits.filter((h) => !h.paused);
     const pick = (source, pattern, amountOnly = false) => live.find((h) => h.garmin === source) ?? live.find((h) => pattern.test(h.name) && (!amountOnly || h.type === "amount")) ?? null;
@@ -2379,22 +2381,22 @@ ${body}
 `;
   }
   function parseBackup(text3) {
-    const fail = (error) => ({ error });
-    if (typeof text3 !== "string" || text3.length > 2e7) return fail("Die Datei ist zu groß oder nicht lesbar.");
+    const fail2 = (error) => ({ error });
+    if (typeof text3 !== "string" || text3.length > 2e7) return fail2("Die Datei ist zu groß oder nicht lesbar.");
     const rows = parseCsv(text3);
     const head = rows[0] ?? [];
     const at = (name) => head.indexOf(name);
-    if (at("Bereich") < 0 || at("Daten") < 0) return fail("Das ist keine Sicherung aus dieser App.");
+    if (at("Bereich") < 0 || at("Daten") < 0) return fail2("Das ist keine Sicherung aus dieser App.");
     const parts = rows.filter((r) => r[at("Bereich")] === "Sicherung").sort((a, b) => Number(a[at("Wert")]) - Number(b[at("Wert")]));
-    if (!parts.length) return fail("In der Datei fehlt der Teil zum Wiederherstellen. Nimm die Datei so, wie die App sie exportiert hat.");
-    if (parts.length !== Number(parts[0][at("Ziel")]) || parts.some((r) => !String(r[at("Daten")]).startsWith(MARK))) return fail("Die Sicherung ist unvollständig oder wurde verändert.");
+    if (!parts.length) return fail2("In der Datei fehlt der Teil zum Wiederherstellen. Nimm die Datei so, wie die App sie exportiert hat.");
+    if (parts.length !== Number(parts[0][at("Ziel")]) || parts.some((r) => !String(r[at("Daten")]).startsWith(MARK))) return fail2("Die Sicherung ist unvollständig oder wurde verändert.");
     let payload;
     try {
       payload = JSON.parse(fromBase64(parts.map((r) => r[at("Daten")].slice(MARK.length)).join("")));
     } catch {
-      return fail("Die Sicherung ist beschädigt und lässt sich nicht lesen.");
+      return fail2("Die Sicherung ist beschädigt und lässt sich nicht lesen.");
     }
-    if (payload?.app !== "habit-tracker" || !Array.isArray(payload.state?.habits)) return fail("Das ist keine Sicherung aus dieser App.");
+    if (payload?.app !== "habit-tracker" || !Array.isArray(payload.state?.habits)) return fail2("Das ist keine Sicherung aus dieser App.");
     const state = normalize(payload.state);
     const counts = {
       habits: state.habits.length,
@@ -2557,7 +2559,7 @@ Schnittlauch|salat|P|30|0.7|1.6|3.6|4|kräuter`
   }
   var catalogueFood = (item) => foodFromProduct({ ...item, size: "", brand: "", photo: "" }, pieceOf(item.name));
 
-  // src/ui/kalorien.js
+  // src/ui/kalorien-parts.js
   var kcal = (n) => Math.round(n).toLocaleString("de-DE");
   var gram = (n) => num(Math.round(n * 10) / 10);
   var MACROS = ["protein", "carbs", "fat", "fiber"];
@@ -2565,7 +2567,9 @@ Schnittlauch|salat|P|30|0.7|1.6|3.6|4|kräuter`
   var HOLD_HINT = "Halte ein Lebensmittel gedrückt, um mehrere auszuwählen und zu kopieren.";
   var macroLine = (v) => MACROS.map((n) => `${SHORT[n]} ${gram(v[n])}`).join(" · ");
   var photo = (food) => food.photo ? `<img class="kphoto" src="${esc(food.photo)}" alt="" loading="lazy" width="40" height="40" referrerpolicy="no-referrer">` : "";
-  function summary(diary, day) {
+
+  // src/ui/kalorien.js
+  function summary(diary, day, today2) {
     const entries = entriesOn(diary, day);
     const total = sum(entries);
     const target = targetOn2(diary, day);
@@ -2579,11 +2583,10 @@ Schnittlauch|salat|P|30|0.7|1.6|3.6|4|kräuter`
     }).join("");
     const noFiber = entries.filter((e) => e.fiberUnknown).length;
     const notes = [noFiber ? `Bei ${noFiber} ${noFiber === 1 ? "Eintrag" : "Einträgen"} fehlen die Ballaststoffe. Sie zählen als 0.` : ""].filter(Boolean);
-    return `<div class="card ksum"><div class="ktop"><p class="kbig"><b class="num" id="kc-total">${kcal(total.kcal)}</b><span>kcal ${day > D_TODAY.value ? "geplant" : "gegessen"}</span></p>
+    return `<div class="card ksum"><div class="ktop"><p class="kbig"><b class="num" id="kc-total">${kcal(total.kcal)}</b><span>kcal ${day > today2 ? "geplant" : "gegessen"}</span></p>
 <p class="kgoal num">${goal === null ? "Kein Ziel gesetzt" : `Ziel ${kcal(goal)}<br>${rest}`}</p></div>${bar(total.kcal, goal)}
 <div class="kmacros">${macros}</div>${notes.map((t) => `<p class="hint knote">${t}</p>`).join("")}</div>`;
   }
-  var D_TODAY = { value: "" };
   function entryRow(e, select) {
     const picked = select?.ids.includes(e.id);
     const sub = e.quantity && e.measure ? quantityText(e.quantity, e.measure) : "Nur Kalorien";
@@ -2620,7 +2623,7 @@ Schnittlauch|salat|P|30|0.7|1.6|3.6|4|kräuter`
 <div class="body gap20 u-gap-m">
 <div class="seg u-mx-s"><button data-action="kcal-view" data-view="tag" aria-pressed="true">Tag</button><button data-action="kcal-view" data-view="monat" aria-pressed="false">Monat</button></div>
 ${k.note ? `<p class="hint u-inset" role="status">${esc(k.note)}</p>` : ""}
-${summary(diary, day)}
+${summary(diary, day, app2.today)}
 <div class="krowbtns"><button class="primary" data-action="kcal-add" data-time="">${icon.plus()}Eintragen</button><button class="secondary" data-action="kcal-target">Ziele</button></div>
 ${timeline(diary, day, k.select?.where === "tag" ? k.select : null)}
 <p class="hint u-inset">${HOLD_HINT}</p>
@@ -2656,176 +2659,8 @@ ${average2}
   }
   function kalorienView(app2) {
     const k = app2.kcal;
-    D_TODAY.value = app2.today;
     if (!k.ready) return '<div class="view"><header class="head"><h1>Kalorien</h1></header><div class="body"><p class="hint u-inset">Lade das Tagebuch …</p></div></div>';
     return k.view === "monat" ? monthView(app2, k) : dayView(app2, k);
-  }
-  var page = (title, id, body, foot = "", top = "Schließen") => `<div class="layer" data-action="backdrop"><div class="page kpage" role="dialog" aria-modal="true" aria-labelledby="${id}">
-<div class="page-top"><button type="button" data-action="kcal-back">${top}</button></div>
-<div class="page-title"><h1 class="title" id="${id}">${title}</h1></div><div class="page-body">${body}</div>${foot ? `<div class="page-foot">${foot}</div>` : ""}</div></div>`;
-  function foodRow(food, select, usual = true) {
-    const q = usualQuantity(food);
-    const v = nutrientsFor(food, q);
-    const picked = select?.ids.includes(food.id);
-    const mark = select ? `<span class="kcheck${picked ? " on" : ""}" aria-hidden="true">${picked ? icon.check(16) : ""}</span>` : `<button class="kstar${food.favourite ? " on" : ""}" data-action="kcal-star" data-id="${esc(food.id)}" aria-pressed="${food.favourite}" aria-label="${food.favourite ? "Aus den Favoriten nehmen" : "Zu den Favoriten"}: ${esc(food.name)}">${icon.star(20)}</button>`;
-    const main = `<button class="kfmain" data-action="${select ? "kcal-toggle" : "kcal-food"}" data-hold="kcal-select-food" data-id="${esc(food.id)}"${select ? ` aria-pressed="${picked}"` : ""}>${photo(food)}<span class="kname"><b>${esc(food.name)}</b><span>${food.brand ? `${esc(food.brand)} · ` : ""}${esc(quantityText(q, food.measure))} · ${kcal(v.kcal)} kcal</span></span></button>`;
-    const plus = select || !usual ? "" : `<button class="kplus" data-action="kcal-quick-add" data-id="${esc(food.id)}" aria-label="${esc(food.name)} mit ${esc(quantityText(q, food.measure))} eintragen">${icon.plus(18)}</button>`;
-    return `<div class="kfood${picked ? " picked" : ""}">${mark}${main}${plus}</div>`;
-  }
-  function results(k) {
-    const r = k.results;
-    if (!r) return "";
-    const known2 = r.foods.length ? `<div class="stack"><h2 class="label">Schon bekannt</h2><div class="card kfoods">${r.foods.map((f) => foodRow(f, null)).join("")}</div></div>` : "";
-    const free = r.items.length ? `<div class="stack"><h2 class="label">Ohne Strichcode</h2><div class="card kfoods">${r.items.map((i) => `<div class="kfood"><button class="kfmain" data-action="kcal-catalogue" data-code="${esc(i.code)}"><span class="kname"><b>${esc(i.name)}</b><span>${esc(i.group)} · ${kcal(i.nutrition.kcal)} kcal je 100 g · Richtwert</span></span></button></div>`).join("")}</div></div>` : "";
-    let db = "";
-    if (!k.online) db = '<p class="hint u-inset">Die Produktdatenbank lässt sich in dieser Fassung nicht abfragen. In der installierten App geht es.</p>';
-    else if (r.db === null) db = `<button class="secondary" data-action="kcal-search-db">In der Produktdatenbank suchen</button>`;
-    else if (r.db === "laedt") db = '<p class="hint u-inset" role="status">Suche in der Produktdatenbank …</p>';
-    else if (r.db === "offline") db = '<p class="error" role="alert">Die Produktdatenbank ist gerade nicht erreichbar. Prüfe die Verbindung und versuch es noch einmal.</p><button class="secondary" data-action="kcal-search-db">Noch einmal suchen</button>';
-    else db = r.db.hits.length ? `<div class="stack"><h2 class="label">Aus der Produktdatenbank</h2><div class="card kfoods">${r.db.hits.map((h) => `<div class="kfood"><button class="kfmain" data-action="kcal-code" data-code="${esc(h.code)}"${k.busyCode === h.code ? " disabled" : ""}>${photo(h)}<span class="kname"><b>${esc(h.name)}</b><span>${[h.brand, h.size].filter(Boolean).map(esc).join(" · ") || "Produkt"}${k.busyCode === h.code ? " · lädt …" : ""}</span></span></button></div>`).join("")}</div></div>` : '<p class="hint u-inset">Dort gibt es nichts Weiteres.</p>';
-    const none2 = !r.foods.length && !r.items.length ? `<p class="hint u-inset">Nichts Bekanntes zu „${esc(r.query)}“.</p>` : "";
-    return `${none2}${known2}${free}${db}<button class="textbtn" data-action="kcal-new" data-name="${esc(r.query)}">${icon.plus()}„${esc(r.query)}“ selbst anlegen</button>`;
-  }
-  function addSheet(app2, sheet) {
-    const k = app2.kcal;
-    const select = k.select?.where === "liste" ? k.select : null;
-    const foods = listFoods(k.store.diary, k.list);
-    const empty = { favoriten: "Noch keine Favoriten. Tipp bei einem Lebensmittel auf den Stern.", zuletzt: "Noch nichts eingetragen.", eigene: "Noch keine eigenen Lebensmittel." }[k.list];
-    const list3 = k.results ? results(k) : `<div class="seg" role="group" aria-label="Liste">${Object.entries(FOOD_LISTS).map(([key, text3]) => `<button data-action="kcal-list" data-list="${key}" aria-pressed="${k.list === key}">${text3}</button>`).join("")}</div>
-${foods.length ? `<div class="card kfoods">${foods.map((f) => foodRow(f, select)).join("")}</div><p class="hint u-inset">Plus trägt die zuletzt benutzte Menge ein, der Name öffnet die Mengenwahl. ${HOLD_HINT}</p>` : `<p class="hint u-inset">${empty}</p>`}`;
-    const body = `<div class="ktimeline-pick"><label for="kc-time">Uhrzeit</label><input class="input" id="kc-time" type="time" data-k="time" value="${esc(sheet.time)}"><p class="hint">${shortDate(sheet.day)}</p></div>
-<form class="ksearch" data-form="kcal-search" role="search" novalidate><input class="input" id="kc-q" type="search" data-k="query" value="${esc(k.query)}" placeholder="Lebensmittel suchen" autocomplete="off" enterkeyhint="search" aria-label="Lebensmittel suchen"><button class="secondary" type="submit">Suchen</button></form>
-${k.results ? '<button class="textbtn" data-action="kcal-search-clear">Zurück zu den Listen</button>' : ""}
-<div class="kquick"><button class="secondary" data-action="kcal-scan">Strichcode</button><button class="secondary" data-action="kcal-quick">Nur Kalorien</button><button class="secondary" data-action="kcal-new" data-name="">Neu anlegen</button></div>
-${sheet.note ? `<p class="hint u-inset" role="status">${esc(sheet.note)}</p>` : ""}
-${list3}`;
-    const foot = select ? `<div class="kselbar inpage"><p><b>${select.ids.length}</b> ausgewählt</p><div><button class="textbtn" data-action="kcal-select-cancel">Abbrechen</button><button class="primary small" data-action="kcal-copy-open"${select.ids.length ? "" : " disabled"}>Kopieren auf …</button></div></div>` : "";
-    return page("Was isst du?", "kc-add-title", body, foot, "Fertig");
-  }
-  function amountPreview(sheet) {
-    const q = quantityOf(sheet);
-    if (!q) return '<p class="hint">Trag eine Menge ein.</p>';
-    const v = nutrientsFor(sheet.food, q);
-    const missing = missingValues(sheet.food).map((n) => NUTRIENT_NAMES[n]);
-    return `<p class="kbig"><b class="num">${kcal(v.kcal)}</b><span>kcal</span></p><p class="num">${macroLine(v)} g</p><p class="hint">${esc(quantityText(q, sheet.food.measure))}</p>${missing.length ? `<p class="hint">Nicht angegeben und als 0 gezählt: ${missing.join(", ")}.</p>` : ""}`;
-  }
-  var readNumber = (text3) => {
-    const t = String(text3 ?? "").trim();
-    if (!t) return NaN;
-    const n = Number(t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : t);
-    return Number.isFinite(n) ? n : NaN;
-  };
-  function quantityOf(sheet) {
-    const count = readNumber(sheet.count);
-    if (!(count > 0) || count > 1e5) return null;
-    const portion = sheet.food.portions[Number(sheet.unit)];
-    return portion && sheet.unit !== "" ? { count, portion } : { count };
-  }
-  function amountSheet(app2, sheet) {
-    const f = sheet.food;
-    const per = f.measure === "Portion" ? "je Portion" : `je 100 ${f.measure}`;
-    const units = f.measure === "Portion" ? '<option value="">Portion</option>' : `<option value=""${sheet.unit === "" ? " selected" : ""}>${f.measure}</option>${f.portions.map((p, i) => `<option value="${i}"${String(sheet.unit) === String(i) ? " selected" : ""}>${esc(p.name)} (${num(p.size)} ${f.measure})</option>`).join("")}`;
-    const edit = Boolean(sheet.entryId);
-    return `<div class="layer" data-action="backdrop"><form class="sheet" data-form="kcal-amount" role="dialog" aria-modal="true" aria-labelledby="kc-am-title" novalidate><div class="grab" aria-hidden="true"></div>
-<div class="sheet-head"><h1 id="kc-am-title">${esc(f.name)}</h1><p class="hint">${f.brand ? `${esc(f.brand)} · ` : ""}${f.values.kcal === null ? "Kalorien unbekannt" : `${kcal(f.values.kcal)} kcal`} ${per}</p></div>
-<div class="kamount"><div class="field"><label for="kc-count">Menge</label><input class="input" id="kc-count" inputmode="decimal" autocomplete="off" data-k="count" value="${esc(sheet.count)}"></div>
-<div class="field"><label for="kc-unit">Einheit</label><select class="input" id="kc-unit" data-k="unit">${units}</select></div></div>
-<div class="field"><label for="kc-atime">Uhrzeit</label><input class="input" id="kc-atime" type="time" data-k="time" value="${esc(sheet.time)}"></div>
-<div class="card kpreview" id="kc-preview" aria-live="polite">${amountPreview(sheet)}</div>
-${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
-<button class="primary" type="submit">${edit ? "Speichern" : "Eintragen"}</button>
-${edit ? '<button type="button" class="textbtn danger" data-action="kcal-entry-delete">Eintrag löschen</button>' : f.own ? `<button type="button" class="textbtn" data-action="kcal-food-edit" data-id="${esc(f.id)}">Lebensmittel bearbeiten</button>` : ""}
-<button type="button" class="secondary" data-action="kcal-back">Abbrechen</button></form></div>`;
-  }
-  function quickSheet(app2, sheet) {
-    const field = (key, label, unit) => `<div class="field"><label for="kq-${key}">${label}</label><input class="input" id="kq-${key}" inputmode="decimal" autocomplete="off" data-k="${key}" value="${esc(sheet[key] ?? "")}" placeholder="${unit}"></div>`;
-    const edit = Boolean(sheet.entryId);
-    return `<div class="layer" data-action="backdrop"><form class="sheet" data-form="kcal-quick" role="dialog" aria-modal="true" aria-labelledby="kq-title" novalidate><div class="grab" aria-hidden="true"></div>
-<div class="sheet-head"><h1 id="kq-title">${edit ? esc(sheet.name || "Eintrag") : "Nur Kalorien"}</h1><p class="hint">Nur die Kalorien sind nötig. Alles andere ist freiwillig.</p></div>
-${field("kcal", "Kalorien", "kcal")}
-<div class="field"><label for="kq-name">Name</label><input class="input" id="kq-name" maxlength="80" autocomplete="off" data-k="name" value="${esc(sheet.name ?? "")}" placeholder="zum Beispiel Restaurant"></div>
-<div class="kgrid2">${field("protein", "Eiweiß", "g")}${field("carbs", "Kohlenhydrate", "g")}${field("fat", "Fett", "g")}${field("fiber", "Ballaststoffe", "g")}</div>
-<div class="field"><label for="kq-time">Uhrzeit</label><input class="input" id="kq-time" type="time" data-k="time" value="${esc(sheet.time)}"></div>
-${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
-<button class="primary" type="submit">${edit ? "Speichern" : "Eintragen"}</button>
-${edit ? '<button type="button" class="textbtn danger" data-action="kcal-entry-delete">Eintrag löschen</button>' : ""}
-<button type="button" class="secondary" data-action="kcal-back">Abbrechen</button></form></div>`;
-  }
-  function foodSheet(app2, sheet) {
-    const per = { g: "je 100 g", ml: "je 100 ml", Portion: "je Portion" };
-    const field = (key, label, unit, need = false) => `<div class="field"><label for="kf-${key}">${label}${need ? "" : " <small>(freiwillig)</small>"}</label><input class="input" id="kf-${key}" inputmode="decimal" autocomplete="off" data-k="${key}" value="${esc(sheet[key] ?? "")}" placeholder="${unit}"></div>`;
-    const body = `${sheet.note ? `<p class="hint u-inset" role="status">${esc(sheet.note)}</p>` : sheet.code ? `<p class="hint u-inset">Strichcode ${esc(sheet.code)}. Die App erkennt das Produkt danach wieder.</p>` : ""}
-<div class="field"><label for="kf-name">Name</label><input class="input" id="kf-name" maxlength="80" autocomplete="off" data-k="name" value="${esc(sheet.name ?? "")}"></div>
-<div class="field"><label for="kf-brand">Marke <small>(freiwillig)</small></label><input class="input" id="kf-brand" maxlength="60" autocomplete="off" data-k="brand" value="${esc(sheet.brand ?? "")}"></div>
-<div class="field"><p class="flabel">Die Angaben gelten für</p><div class="seg" role="group" aria-label="Die Angaben gelten für">${MEASURES.map((m) => `<button type="button" data-action="kcal-food-measure" data-measure="${m}" aria-pressed="${sheet.measure === m}">${per[m]}</button>`).join("")}</div></div>
-${field("kcal", "Kalorien", "kcal", true)}
-<div class="kgrid2">${field("protein", "Eiweiß", "g")}${field("carbs", "Kohlenhydrate", "g")}${field("fat", "Fett", "g")}${field("fiber", "Ballaststoffe", "g")}</div>
-${sheet.measure === "Portion" ? "" : `<div class="kgrid2"><div class="field"><label for="kf-pname">Eigene Menge <small>(freiwillig)</small></label><input class="input" id="kf-pname" maxlength="30" autocomplete="off" data-k="pname" value="${esc(sheet.pname ?? "")}" placeholder="zum Beispiel Scheibe"></div>${field("psize", `Größe in ${sheet.measure}`, sheet.measure)}</div>`}
-${sheet.error ? `<p class="error" id="kf-error" role="alert">${esc(sheet.error)}</p>` : ""}`;
-    const foot = `<button type="submit" class="primary" form="kf-form">Speichern</button>${sheet.editId ? '<button type="button" class="textbtn danger" data-action="kcal-food-delete">Lebensmittel löschen</button><p class="hint">Bisherige Einträge bleiben, sie tragen ihre Werte selbst.</p>' : ""}`;
-    return page(sheet.editId ? "Lebensmittel bearbeiten" : "Eigenes Lebensmittel", "kf-title", `<form id="kf-form" class="stack kform" data-form="kcal-food" novalidate>${body}</form>`, foot, "Abbrechen");
-  }
-  function scanSheet(app2, sheet) {
-    const problem = { verweigert: "Die Kamera ist für diese App gesperrt. Erlaube sie in den Einstellungen des Browsers bei dieser Seite, oder tipp den Code ein.", "keine-kamera": "Hier lässt sich kein Strichcode mit der Kamera lesen. Tipp die Zahlen unter dem Strichcode ein." }[sheet.problem];
-    const camera = sheet.problem === "aus" ? "" : sheet.problem ? `<p class="hint u-inset" role="status">${problem}</p>` : `<div class="kvideo"><video id="kc-video" playsinline muted></video><div class="kframe" aria-hidden="true"></div></div><p class="hint u-inset">Halte den Strichcode in den Rahmen. Danach gibst du die Menge an.</p>`;
-    const body = `${camera}
-<form class="ksearch" data-form="kcal-code" novalidate><input class="input" id="kc-code" inputmode="numeric" autocomplete="off" data-k="code" value="${esc(sheet.code ?? "")}" placeholder="Strichcode eintippen" aria-label="Strichcode eintippen"><button class="secondary" type="submit">Suchen</button></form>
-${sheet.state ? `<p class="${sheet.state.bad ? "error" : "hint u-inset"}" role="${sheet.state.bad ? "alert" : "status"}">${esc(sheet.state.text)}</p>` : ""}`;
-    return page("Strichcode", "kc-scan-title", body, "", "Zurück");
-  }
-  function copyDaysOf(sheet) {
-    if (sheet.mode === "einzeln") return [...sheet.days].sort();
-    if (!sheet.from) return [];
-    return rangeDays(sheet.from, sheet.to ?? sheet.from, sheet.weekdays, weekday);
-  }
-  function copySheet(app2, sheet) {
-    const chosen = new Set(copyDaysOf(sheet));
-    const range2 = sheet.mode === "bereich";
-    const cells = monthGrid(sheet.month).map((d) => {
-      if (!d) return '<div class="kcell empty"></div>';
-      const on = chosen.has(d);
-      const edge = range2 && (d === sheet.from || d === sheet.to);
-      return `<button type="button" class="kcell pick${on ? " on" : ""}${edge ? " edge" : ""}${d === app2.today ? " today" : ""}" data-action="kcal-copy-day" data-day="${d}" aria-pressed="${on}" aria-label="${longDate(d)}"><span class="kd">${dayOfMonth(d)}</span></button>`;
-    }).join("");
-    const n = chosen.size;
-    const help = range2 ? sheet.from && !sheet.to ? "Tipp jetzt den letzten Tag an." : sheet.from ? "Alle Tage dazwischen sind markiert. Ein neuer Tipp beginnt von vorn." : "Tipp den ersten Tag an, dann den letzten." : "Tipp Tage an, um sie an- oder abzuwählen.";
-    const body = `<p class="hint u-inset">${sheet.count} ${sheet.count === 1 ? "Eintrag" : "Einträge"}${sheet.source === "foods" ? ` mit der üblichen Menge, um ${esc(sheet.time)} Uhr` : ", Uhrzeit und Menge bleiben gleich"}.</p>
-<div class="seg" role="group" aria-label="Auswahl der Tage"><button type="button" data-action="kcal-copy-mode" data-mode="bereich" aria-pressed="${range2}">Von bis</button><button type="button" data-action="kcal-copy-mode" data-mode="einzeln" aria-pressed="${!range2}">Einzelne Tage</button></div>
-<div class="card kmonth"><div class="kmhead"><button type="button" data-action="kcal-copy-month" data-step="-1" aria-label="Monat zurück">${icon.left()}</button><b>${monthLabel(sheet.month)}</b><button type="button" data-action="kcal-copy-month" data-step="1" aria-label="Monat vor">${icon.right(20)}</button></div>
-<div class="kwd" aria-hidden="true">${WD_SHORT.map((w) => `<span>${w}</span>`).join("")}</div><div class="kgrid7">${cells}</div></div>
-<p class="hint u-inset" role="status">${help}</p>
-${range2 ? `<div class="field"><p class="flabel">Nur an diesen Wochentagen</p><div class="kchips">${WD_SHORT.map((w, i) => `<button type="button" data-action="kcal-copy-wd" data-wd="${i}" aria-pressed="${sheet.weekdays.includes(i)}">${w}</button>`).join("")}</div><p class="hint">Nichts gewählt heißt: alle Wochentage.</p></div>` : ""}`;
-    const foot = `<button type="button" class="primary" data-action="kcal-copy-do"${n ? "" : " disabled"}>${n ? `Auf ${n} ${n === 1 ? "Tag" : "Tage"} kopieren` : "Tage wählen"}</button>`;
-    return page("Kopieren auf …", "kc-copy-title", body, foot, "Abbrechen");
-  }
-  function targetSheet(app2, sheet) {
-    const field = (key, unit) => `<div class="field"><label for="kt-${key}">${NUTRIENT_NAMES[key]}</label><input class="input" id="kt-${key}" inputmode="decimal" autocomplete="off" data-k="${key}" value="${esc(sheet[key] ?? "")}" placeholder="${unit}"></div>`;
-    return `<div class="layer" data-action="backdrop"><form class="sheet" data-form="kcal-target" role="dialog" aria-modal="true" aria-labelledby="kt-title" novalidate><div class="grab" aria-hidden="true"></div>
-<div class="sheet-head"><h1 id="kt-title">Ziele</h1><p class="hint">Trag ein, was du dir vornimmst. Felder kannst du leer lassen. Die Ziele gelten ab ${shortDate(sheet.from)}; frühere Tage behalten ihre damaligen Ziele.</p></div>
-${field("kcal", "kcal")}<div class="kgrid2">${field("protein", "g")}${field("carbs", "g")}${field("fat", "g")}${field("fiber", "g")}</div>
-<p class="hint" id="kt-note" aria-live="polite">${targetNote(sheet)}</p>
-${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
-<button class="primary" type="submit">Speichern</button><button type="button" class="secondary" data-action="close">Abbrechen</button></form></div>`;
-  }
-  function targetNote(sheet) {
-    const value = (key) => {
-      const n = readNumber(sheet[key]);
-      return String(sheet[key] ?? "").trim() && n >= 0 ? n : null;
-    };
-    const notes = [];
-    const fromMacros = kcalFromMacros({ protein: value("protein"), carbs: value("carbs"), fat: value("fat"), fiber: value("fiber") });
-    if (fromMacros !== null) notes.push(`Eiweiß, Kohlenhydrate und Fett ergeben zusammen rund ${kcal(fromMacros)} kcal.`);
-    const k = value("kcal");
-    if (k !== null && k > 0 && k < LOW_KCAL) notes.push(`Ein Ziel unter ${kcal(LOW_KCAL)} kcal gehört in ärztliche Begleitung.`);
-    return notes.join(" ");
-  }
-  function deleteSheet(app2, sheet) {
-    const one = sheet.ids.length === 1;
-    return `<div class="layer" data-action="backdrop"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="kd-title"><div class="grab" aria-hidden="true"></div>
-<div class="sheet-head"><h1 id="kd-title">${one ? "Kopie löschen" : "Kopien löschen"}</h1><p class="hint">${one ? "Diesen Eintrag" : "Unter der Auswahl"} gibt es auch an ${sheet.later} späteren ${sheet.later === 1 ? "Tag" : "Tagen"}.</p></div>
-<button class="primary" data-action="kcal-delete-here">Nur hier löschen</button>
-<button class="secondary" data-action="kcal-delete-later">Auch an allen späteren Tagen löschen</button>
-<button class="textbtn" data-action="kcal-back">Abbrechen</button></div></div>`;
   }
   function kalorienSettings(app2) {
     const k = app2.kcal;
@@ -3552,7 +3387,7 @@ ${actions2}
 <div class="page-foot"><button type="submit" class="primary">${editing ? "Speichern" : "Gewohnheit anlegen"}</button></div>
 </form></div>`;
   }
-  function amountSheet2(app2, sheet) {
+  function amountSheet(app2, sheet) {
     const habit = getHabit(app2.data, sheet.habitId);
     if (!habit) return "";
     const target = targetOn(habit, sheet.day);
@@ -3925,6 +3760,90 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     return { actions: actions2, onChange, onInput, auto, sheets: { activity: activitySheet } };
   }
 
+  // src/core/diary-forms.js
+  function readNumber(text3) {
+    const t = String(text3 ?? "").trim();
+    if (!t) return NaN;
+    const thousands = /^[1-9]\d{0,2}(\.\d{3})+$/.test(t);
+    const n = Number(t.includes(",") || thousands ? t.replace(/\./g, "").replace(",", ".") : t);
+    return Number.isFinite(n) ? n : NaN;
+  }
+  var optional2 = (text3, max) => {
+    if (!String(text3 ?? "").trim()) return null;
+    const n = readNumber(text3);
+    return n >= 0 && n <= max ? n : NaN;
+  };
+  var MACROS2 = ["protein", "carbs", "fat", "fiber"];
+  var macrosOf = (form, max) => Object.fromEntries(MACROS2.map((n) => [n, optional2(form[n], max)]));
+  var fail = (error, focus) => ({ error, focus });
+  function readQuantity(form, food) {
+    const count = readNumber(form.count);
+    if (!(count > 0) || count > 1e5) return null;
+    const portion = form.unit === "" || form.unit === void 0 ? void 0 : food.portions[Number(form.unit)];
+    return portion ? { count, portion } : { count };
+  }
+  function readQuick(form) {
+    const kcal2 = readNumber(form.kcal);
+    const macros = macrosOf(form, 5e3);
+    if (!(kcal2 > 0) || kcal2 > 2e4) return fail("Trag die Kalorien als Zahl ein.", "kq-kcal");
+    if (Object.values(macros).some(Number.isNaN)) return fail("Die Gramm-Angaben müssen Zahlen sein.", "kq-protein");
+    if (!isTime(form.time)) return fail("Trag eine Uhrzeit ein.", "kq-time");
+    return {
+      name: String(form.name ?? "").trim().slice(0, 80) || "Kalorien",
+      values: { kcal: kcal2, protein: macros.protein ?? 0, carbs: macros.carbs ?? 0, fat: macros.fat ?? 0, fiber: macros.fiber ?? 0 },
+      fiberUnknown: macros.fiber === null
+    };
+  }
+  function readFood(form, old, id) {
+    const name = String(form.name ?? "").trim();
+    const portion = form.measure === "Portion";
+    const kcal2 = readNumber(form.kcal);
+    if (!MEASURES.includes(form.measure)) return fail("Wähle, wofür die Angaben gelten.");
+    if (!name) return fail("Gib dem Lebensmittel einen Namen.", "kf-name");
+    if (!(kcal2 >= 0)) return fail("Trag die Kalorien als Zahl ein.", "kf-kcal");
+    if (!portion && kcal2 > MAX_KCAL_100) return fail(`Mehr als ${MAX_KCAL_100} kcal je 100 ${form.measure} hat kein Lebensmittel. Gilt der Wert für eine Portion? Dann wähle oben „je Portion“.`, "kf-kcal");
+    if (portion && kcal2 > 5e3) return fail("So viele Kalorien hat keine Portion.", "kf-kcal");
+    const macros = macrosOf(form, portion ? 2e3 : 100);
+    if (Object.values(macros).some(Number.isNaN)) return fail(portion ? "Die Gramm-Angaben müssen Zahlen sein." : `Je 100 ${form.measure} können es höchstens 100 g sein.`, "kf-protein");
+    const portions = [];
+    const pname = String(form.pname ?? "").trim();
+    if (!portion && (pname || String(form.psize ?? "").trim())) {
+      const size = readNumber(form.psize);
+      if (!pname || !(size > 0) || size > 5e3) return fail("Für die eigene Menge braucht es einen Namen und eine Größe.", "kf-pname");
+      portions.push({ name: pname.slice(0, 30), size });
+    }
+    const food = {
+      photo: "",
+      favourite: false,
+      usedAt: 0,
+      ...old,
+      id: old?.id ?? id,
+      name: name.slice(0, 80),
+      brand: String(form.brand ?? "").trim().slice(0, 60),
+      measure: form.measure,
+      values: { kcal: kcal2, ...macros },
+      portions: portion ? [] : [...portions, ...(old?.portions ?? []).filter((p) => !portions.some((n) => n.name === p.name))],
+      own: true
+    };
+    if (old && old.measure !== food.measure) delete food.last;
+    return { food };
+  }
+  function readTarget(form) {
+    const target = { from: form.from, kcal: optional2(form.kcal, 2e4) };
+    for (const n of MACROS2) target[n] = optional2(form[n], 2e3);
+    if (!isDay3(form.from) || Object.values(target).some(Number.isNaN)) return fail("Die Ziele müssen Zahlen sein. Leere Felder sind in Ordnung.", "kt-kcal");
+    return { target };
+  }
+  function targetNotes(form) {
+    const read2 = readTarget({ ...form, from: "2000-01-01" });
+    if (read2.error) return [];
+    const notes = [];
+    const fromMacros = kcalFromMacros(read2.target);
+    if (fromMacros !== null) notes.push(`Eiweiß, Kohlenhydrate und Fett ergeben zusammen rund ${Math.round(fromMacros).toLocaleString("de-DE")} kcal.`);
+    if (read2.target.kcal !== null && read2.target.kcal > 0 && read2.target.kcal < LOW_KCAL) notes.push(`Ein Ziel unter ${LOW_KCAL.toLocaleString("de-DE")} kcal gehört in ärztliche Begleitung.`);
+    return notes;
+  }
+
   // src/core/diary-store.js
   var byId = (list3, key, items) => {
     const map = new Map(list3.map((i) => [key(i), i]));
@@ -4191,18 +4110,18 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
   var DIARY_DB = "habit-tracker-kalorien";
   var FOREIGN_DB = "vorrat-kalorien";
   var STORES = ["foods", "entries", "targets"];
-  var finished = (tx) => new Promise((ok, fail) => {
+  var finished = (tx) => new Promise((ok, fail2) => {
     tx.oncomplete = () => ok();
-    tx.onerror = tx.onabort = () => fail(tx.error);
+    tx.onerror = tx.onabort = () => fail2(tx.error);
   });
-  var result = (request) => new Promise((ok, fail) => {
+  var result = (request) => new Promise((ok, fail2) => {
     request.onsuccess = () => ok(request.result);
-    request.onerror = () => fail(request.error);
+    request.onerror = () => fail2(request.error);
   });
   var DeviceDiary = class {
     constructor(name = DIARY_DB) {
       this.channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(name);
-      this.db = new Promise((ok, fail) => {
+      this.db = new Promise((ok, fail2) => {
         const open = indexedDB.open(name, 1);
         open.onupgradeneeded = () => {
           open.result.createObjectStore("foods", { keyPath: "id" });
@@ -4213,8 +4132,8 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
           open.result.onversionchange = () => open.result.close();
           ok(open.result);
         };
-        open.onerror = () => fail(open.error);
-        open.onblocked = () => fail(new Error("blockiert"));
+        open.onerror = () => fail2(open.error);
+        open.onblocked = () => fail2(new Error("blockiert"));
       });
       this.db.catch(() => {
       });
@@ -4294,6 +4213,190 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     });
   }
 
+  // src/ui/kalorien-sheets.js
+  var page = (title, id, body, foot = "", top = "Schließen") => `<div class="layer" data-action="backdrop"><div class="page kpage" role="dialog" aria-modal="true" aria-labelledby="${id}">
+<div class="page-top"><button type="button" data-action="kcal-back">${top}</button></div>
+<div class="page-title"><h1 class="title" id="${id}">${title}</h1></div><div class="page-body">${body}</div>${foot ? `<div class="page-foot">${foot}</div>` : ""}</div></div>`;
+  function foodRow(food, select, usual = true) {
+    const q = usualQuantity(food);
+    const v = nutrientsFor(food, q);
+    const picked = select?.ids.includes(food.id);
+    const mark = select ? `<span class="kcheck${picked ? " on" : ""}" aria-hidden="true">${picked ? icon.check(16) : ""}</span>` : `<button class="kstar${food.favourite ? " on" : ""}" data-action="kcal-star" data-id="${esc(food.id)}" aria-pressed="${food.favourite}" aria-label="${food.favourite ? "Aus den Favoriten nehmen" : "Zu den Favoriten"}: ${esc(food.name)}">${icon.star(20)}</button>`;
+    const main = `<button class="kfmain" data-action="${select ? "kcal-toggle" : "kcal-food"}" data-hold="kcal-select-food" data-id="${esc(food.id)}"${select ? ` aria-pressed="${picked}"` : ""}>${photo(food)}<span class="kname"><b>${esc(food.name)}</b><span>${food.brand ? `${esc(food.brand)} · ` : ""}${esc(quantityText(q, food.measure))} · ${kcal(v.kcal)} kcal</span></span></button>`;
+    const plus = select || !usual ? "" : `<button class="kplus" data-action="kcal-quick-add" data-id="${esc(food.id)}" aria-label="${esc(food.name)} mit ${esc(quantityText(q, food.measure))} eintragen">${icon.plus(18)}</button>`;
+    return `<div class="kfood${picked ? " picked" : ""}">${mark}${main}${plus}</div>`;
+  }
+  function results(k) {
+    const r = k.results;
+    if (!r) return "";
+    const known2 = r.foods.length ? `<div class="stack"><h2 class="label">Schon bekannt</h2><div class="card kfoods">${r.foods.map((f) => foodRow(f, null)).join("")}</div></div>` : "";
+    const free = r.items.length ? `<div class="stack"><h2 class="label">Ohne Strichcode</h2><div class="card kfoods">${r.items.map((i) => `<div class="kfood"><button class="kfmain" data-action="kcal-catalogue" data-code="${esc(i.code)}"><span class="kname"><b>${esc(i.name)}</b><span>${esc(i.group)} · ${kcal(i.nutrition.kcal)} kcal je 100 g · Richtwert</span></span></button></div>`).join("")}</div></div>` : "";
+    let db = "";
+    if (!k.online) db = '<p class="hint u-inset">Die Produktdatenbank lässt sich in dieser Fassung nicht abfragen. In der installierten App geht es.</p>';
+    else if (r.db === null) db = `<button class="secondary" data-action="kcal-search-db">In der Produktdatenbank suchen</button>`;
+    else if (r.db === "laedt") db = '<p class="hint u-inset" role="status">Suche in der Produktdatenbank …</p>';
+    else if (r.db === "offline") db = '<p class="error" role="alert">Die Produktdatenbank ist gerade nicht erreichbar. Prüfe die Verbindung und versuch es noch einmal.</p><button class="secondary" data-action="kcal-search-db">Noch einmal suchen</button>';
+    else db = r.db.hits.length ? `<div class="stack"><h2 class="label">Aus der Produktdatenbank</h2><div class="card kfoods">${r.db.hits.map((h) => `<div class="kfood"><button class="kfmain" data-action="kcal-code" data-code="${esc(h.code)}"${k.busyCode === h.code ? " disabled" : ""}>${photo(h)}<span class="kname"><b>${esc(h.name)}</b><span>${[h.brand, h.size].filter(Boolean).map(esc).join(" · ") || "Produkt"}${k.busyCode === h.code ? " · lädt …" : ""}</span></span></button></div>`).join("")}</div></div>` : '<p class="hint u-inset">Dort gibt es nichts Weiteres.</p>';
+    const none2 = !r.foods.length && !r.items.length ? `<p class="hint u-inset">Nichts Bekanntes zu „${esc(r.query)}“.</p>` : "";
+    return `${none2}${known2}${free}${db}<button class="textbtn" data-action="kcal-new" data-name="${esc(r.query)}">${icon.plus()}„${esc(r.query)}“ selbst anlegen</button>`;
+  }
+  function addSheet(app2, sheet) {
+    const k = app2.kcal;
+    const select = k.select?.where === "liste" ? k.select : null;
+    const foods = listFoods(k.store.diary, k.list);
+    const empty = { favoriten: "Noch keine Favoriten. Tipp bei einem Lebensmittel auf den Stern.", zuletzt: "Noch nichts eingetragen.", eigene: "Noch keine eigenen Lebensmittel." }[k.list];
+    const list3 = k.results ? results(k) : `<div class="seg" role="group" aria-label="Liste">${Object.entries(FOOD_LISTS).map(([key, text3]) => `<button data-action="kcal-list" data-list="${key}" aria-pressed="${k.list === key}">${text3}</button>`).join("")}</div>
+${foods.length ? `<div class="card kfoods">${foods.map((f) => foodRow(f, select)).join("")}</div><p class="hint u-inset">Plus trägt die zuletzt benutzte Menge ein, der Name öffnet die Mengenwahl. ${HOLD_HINT}</p>` : `<p class="hint u-inset">${empty}</p>`}`;
+    const body = `<div class="ktimeline-pick"><label for="kc-time">Uhrzeit</label><input class="input" id="kc-time" type="time" data-k="time" value="${esc(sheet.time)}"><p class="hint">${shortDate(sheet.day)}</p></div>
+<form class="ksearch" data-form="kcal-search" role="search" novalidate><input class="input" id="kc-q" type="search" data-k="query" value="${esc(k.query)}" placeholder="Lebensmittel suchen" autocomplete="off" enterkeyhint="search" aria-label="Lebensmittel suchen"><button class="secondary" type="submit">Suchen</button></form>
+${k.results ? '<button class="textbtn" data-action="kcal-search-clear">Zurück zu den Listen</button>' : ""}
+<div class="kquick"><button class="secondary" data-action="kcal-scan">Strichcode</button><button class="secondary" data-action="kcal-quick">Nur Kalorien</button><button class="secondary" data-action="kcal-new" data-name="">Neu anlegen</button></div>
+${sheet.note ? `<p class="hint u-inset" role="status">${esc(sheet.note)}</p>` : ""}
+${list3}`;
+    const foot = select ? `<div class="kselbar inpage"><p><b>${select.ids.length}</b> ausgewählt</p><div><button class="textbtn" data-action="kcal-select-cancel">Abbrechen</button><button class="primary small" data-action="kcal-copy-open"${select.ids.length ? "" : " disabled"}>Kopieren auf …</button></div></div>` : "";
+    return page("Was isst du?", "kc-add-title", body, foot, "Fertig");
+  }
+  function amountPreview(sheet) {
+    const q = readQuantity(sheet, sheet.food);
+    if (!q) return '<p class="hint">Trag eine Menge ein.</p>';
+    const v = nutrientsFor(sheet.food, q);
+    const missing = missingValues(sheet.food).map((n) => NUTRIENT_NAMES[n]);
+    return `<p class="kbig"><b class="num">${kcal(v.kcal)}</b><span>kcal</span></p><p class="num">${macroLine(v)} g</p><p class="hint">${esc(quantityText(q, sheet.food.measure))}</p>${missing.length ? `<p class="hint">Nicht angegeben und als 0 gezählt: ${missing.join(", ")}.</p>` : ""}`;
+  }
+  function amountSheet2(app2, sheet) {
+    const f = sheet.food;
+    const per = f.measure === "Portion" ? "je Portion" : `je 100 ${f.measure}`;
+    const units = f.measure === "Portion" ? '<option value="">Portion</option>' : `<option value=""${sheet.unit === "" ? " selected" : ""}>${f.measure}</option>${f.portions.map((p, i) => `<option value="${i}"${String(sheet.unit) === String(i) ? " selected" : ""}>${esc(p.name)} (${num(p.size)} ${f.measure})</option>`).join("")}`;
+    const edit = Boolean(sheet.entryId);
+    return `<div class="layer" data-action="backdrop"><form class="sheet" data-form="kcal-amount" role="dialog" aria-modal="true" aria-labelledby="kc-am-title" novalidate><div class="grab" aria-hidden="true"></div>
+<div class="sheet-head"><h1 id="kc-am-title">${esc(f.name)}</h1><p class="hint">${f.brand ? `${esc(f.brand)} · ` : ""}${f.values.kcal === null ? "Kalorien unbekannt" : `${kcal(f.values.kcal)} kcal`} ${per}</p></div>
+<div class="kamount"><div class="field"><label for="kc-count">Menge</label><input class="input" id="kc-count" inputmode="decimal" autocomplete="off" data-k="count" value="${esc(sheet.count)}"></div>
+<div class="field"><label for="kc-unit">Einheit</label><select class="input" id="kc-unit" data-k="unit">${units}</select></div></div>
+<div class="field"><label for="kc-atime">Uhrzeit</label><input class="input" id="kc-atime" type="time" data-k="time" value="${esc(sheet.time)}"></div>
+<div class="card kpreview" id="kc-preview" aria-live="polite">${amountPreview(sheet)}</div>
+${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
+<button class="primary" type="submit">${edit ? "Speichern" : "Eintragen"}</button>
+${edit ? '<button type="button" class="textbtn danger" data-action="kcal-entry-delete">Eintrag löschen</button>' : f.own ? `<button type="button" class="textbtn" data-action="kcal-food-edit" data-id="${esc(f.id)}">Lebensmittel bearbeiten</button>` : ""}
+<button type="button" class="secondary" data-action="kcal-back">Abbrechen</button></form></div>`;
+  }
+  function quickSheet(app2, sheet) {
+    const field = (key, label, unit) => `<div class="field"><label for="kq-${key}">${label}</label><input class="input" id="kq-${key}" inputmode="decimal" autocomplete="off" data-k="${key}" value="${esc(sheet[key] ?? "")}" placeholder="${unit}"></div>`;
+    const edit = Boolean(sheet.entryId);
+    return `<div class="layer" data-action="backdrop"><form class="sheet" data-form="kcal-quick" role="dialog" aria-modal="true" aria-labelledby="kq-title" novalidate><div class="grab" aria-hidden="true"></div>
+<div class="sheet-head"><h1 id="kq-title">${edit ? esc(sheet.name || "Eintrag") : "Nur Kalorien"}</h1><p class="hint">Nur die Kalorien sind nötig. Alles andere ist freiwillig.</p></div>
+${field("kcal", "Kalorien", "kcal")}
+<div class="field"><label for="kq-name">Name</label><input class="input" id="kq-name" maxlength="80" autocomplete="off" data-k="name" value="${esc(sheet.name ?? "")}" placeholder="zum Beispiel Restaurant"></div>
+<div class="kgrid2">${field("protein", "Eiweiß", "g")}${field("carbs", "Kohlenhydrate", "g")}${field("fat", "Fett", "g")}${field("fiber", "Ballaststoffe", "g")}</div>
+<div class="field"><label for="kq-time">Uhrzeit</label><input class="input" id="kq-time" type="time" data-k="time" value="${esc(sheet.time)}"></div>
+${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
+<button class="primary" type="submit">${edit ? "Speichern" : "Eintragen"}</button>
+${edit ? '<button type="button" class="textbtn danger" data-action="kcal-entry-delete">Eintrag löschen</button>' : ""}
+<button type="button" class="secondary" data-action="kcal-back">Abbrechen</button></form></div>`;
+  }
+  function foodSheet(app2, sheet) {
+    const per = { g: "je 100 g", ml: "je 100 ml", Portion: "je Portion" };
+    const field = (key, label, unit, need = false) => `<div class="field"><label for="kf-${key}">${label}${need ? "" : " <small>(freiwillig)</small>"}</label><input class="input" id="kf-${key}" inputmode="decimal" autocomplete="off" data-k="${key}" value="${esc(sheet[key] ?? "")}" placeholder="${unit}"></div>`;
+    const body = `${sheet.note ? `<p class="hint u-inset" role="status">${esc(sheet.note)}</p>` : sheet.code ? `<p class="hint u-inset">Strichcode ${esc(sheet.code)}. Die App erkennt das Produkt danach wieder.</p>` : ""}
+<div class="field"><label for="kf-name">Name</label><input class="input" id="kf-name" maxlength="80" autocomplete="off" data-k="name" value="${esc(sheet.name ?? "")}"></div>
+<div class="field"><label for="kf-brand">Marke <small>(freiwillig)</small></label><input class="input" id="kf-brand" maxlength="60" autocomplete="off" data-k="brand" value="${esc(sheet.brand ?? "")}"></div>
+<div class="field"><p class="flabel">Die Angaben gelten für</p><div class="seg" role="group" aria-label="Die Angaben gelten für">${MEASURES.map((m) => `<button type="button" data-action="kcal-food-measure" data-measure="${m}" aria-pressed="${sheet.measure === m}">${per[m]}</button>`).join("")}</div></div>
+${field("kcal", "Kalorien", "kcal", true)}
+<div class="kgrid2">${field("protein", "Eiweiß", "g")}${field("carbs", "Kohlenhydrate", "g")}${field("fat", "Fett", "g")}${field("fiber", "Ballaststoffe", "g")}</div>
+${sheet.measure === "Portion" ? "" : `<div class="kgrid2"><div class="field"><label for="kf-pname">Eigene Menge <small>(freiwillig)</small></label><input class="input" id="kf-pname" maxlength="30" autocomplete="off" data-k="pname" value="${esc(sheet.pname ?? "")}" placeholder="zum Beispiel Scheibe"></div>${field("psize", `Größe in ${sheet.measure}`, sheet.measure)}</div>`}
+${sheet.error ? `<p class="error" id="kf-error" role="alert">${esc(sheet.error)}</p>` : ""}`;
+    const foot = `<button type="submit" class="primary" form="kf-form">Speichern</button>${sheet.editId ? '<button type="button" class="textbtn danger" data-action="kcal-food-delete">Lebensmittel löschen</button><p class="hint">Bisherige Einträge bleiben, sie tragen ihre Werte selbst.</p>' : ""}`;
+    return page(sheet.editId ? "Lebensmittel bearbeiten" : "Eigenes Lebensmittel", "kf-title", `<form id="kf-form" class="stack kform" data-form="kcal-food" novalidate>${body}</form>`, foot, "Abbrechen");
+  }
+  function scanSheet(app2, sheet) {
+    const problem = { verweigert: "Die Kamera ist für diese App gesperrt. Erlaube sie in den Einstellungen des Browsers bei dieser Seite, oder tipp den Code ein.", "keine-kamera": "Hier lässt sich kein Strichcode mit der Kamera lesen. Tipp die Zahlen unter dem Strichcode ein." }[sheet.problem];
+    const camera = sheet.problem === "aus" ? "" : sheet.problem ? `<p class="hint u-inset" role="status">${problem}</p>` : `<div class="kvideo"><video id="kc-video" playsinline muted></video><div class="kframe" aria-hidden="true"></div></div><p class="hint u-inset">Halte den Strichcode in den Rahmen. Danach gibst du die Menge an.</p>`;
+    const body = `${camera}
+<form class="ksearch" data-form="kcal-code" novalidate><input class="input" id="kc-code" inputmode="numeric" autocomplete="off" data-k="code" value="${esc(sheet.code ?? "")}" placeholder="Strichcode eintippen" aria-label="Strichcode eintippen"><button class="secondary" type="submit">Suchen</button></form>
+${sheet.state ? `<p class="${sheet.state.bad ? "error" : "hint u-inset"}" role="${sheet.state.bad ? "alert" : "status"}">${esc(sheet.state.text)}</p>` : ""}`;
+    return page("Strichcode", "kc-scan-title", body, "", "Zurück");
+  }
+  function copyDaysOf(sheet) {
+    if (sheet.mode === "einzeln") return [...sheet.days].sort();
+    if (!sheet.from) return [];
+    return rangeDays(sheet.from, sheet.to ?? sheet.from, sheet.weekdays, weekday);
+  }
+  function copySheet(app2, sheet) {
+    const chosen = new Set(copyDaysOf(sheet));
+    const range2 = sheet.mode === "bereich";
+    const cells = monthGrid(sheet.month).map((d) => {
+      if (!d) return '<div class="kcell empty"></div>';
+      const on = chosen.has(d);
+      const edge = range2 && (d === sheet.from || d === sheet.to);
+      return `<button type="button" class="kcell pick${on ? " on" : ""}${edge ? " edge" : ""}${d === app2.today ? " today" : ""}" data-action="kcal-copy-day" data-day="${d}" aria-pressed="${on}" aria-label="${longDate(d)}"><span class="kd">${dayOfMonth(d)}</span></button>`;
+    }).join("");
+    const n = chosen.size;
+    const help = range2 ? sheet.from && !sheet.to ? "Tipp jetzt den letzten Tag an." : sheet.from ? "Alle Tage dazwischen sind markiert. Ein neuer Tipp beginnt von vorn." : "Tipp den ersten Tag an, dann den letzten." : "Tipp Tage an, um sie an- oder abzuwählen.";
+    const body = `<p class="hint u-inset">${sheet.count} ${sheet.count === 1 ? "Eintrag" : "Einträge"}${sheet.source === "foods" ? ` mit der üblichen Menge, um ${esc(sheet.time)} Uhr` : ", Uhrzeit und Menge bleiben gleich"}.</p>
+<div class="seg" role="group" aria-label="Auswahl der Tage"><button type="button" data-action="kcal-copy-mode" data-mode="bereich" aria-pressed="${range2}">Von bis</button><button type="button" data-action="kcal-copy-mode" data-mode="einzeln" aria-pressed="${!range2}">Einzelne Tage</button></div>
+<div class="card kmonth"><div class="kmhead"><button type="button" data-action="kcal-copy-month" data-step="-1" aria-label="Monat zurück">${icon.left()}</button><b>${monthLabel(sheet.month)}</b><button type="button" data-action="kcal-copy-month" data-step="1" aria-label="Monat vor">${icon.right(20)}</button></div>
+<div class="kwd" aria-hidden="true">${WD_SHORT.map((w) => `<span>${w}</span>`).join("")}</div><div class="kgrid7">${cells}</div></div>
+<p class="hint u-inset" role="status">${help}</p>
+${range2 ? `<div class="field"><p class="flabel">Nur an diesen Wochentagen</p><div class="kchips">${WD_SHORT.map((w, i) => `<button type="button" data-action="kcal-copy-wd" data-wd="${i}" aria-pressed="${sheet.weekdays.includes(i)}">${w}</button>`).join("")}</div><p class="hint">Nichts gewählt heißt: alle Wochentage.</p></div>` : ""}`;
+    const foot = `<button type="button" class="primary" data-action="kcal-copy-do"${n ? "" : " disabled"}>${n ? `Auf ${n} ${n === 1 ? "Tag" : "Tage"} kopieren` : "Tage wählen"}</button>`;
+    return page("Kopieren auf …", "kc-copy-title", body, foot, "Abbrechen");
+  }
+  function targetSheet(app2, sheet) {
+    const field = (key, unit) => `<div class="field"><label for="kt-${key}">${NUTRIENT_NAMES[key]}</label><input class="input" id="kt-${key}" inputmode="decimal" autocomplete="off" data-k="${key}" value="${esc(sheet[key] ?? "")}" placeholder="${unit}"></div>`;
+    return `<div class="layer" data-action="backdrop"><form class="sheet" data-form="kcal-target" role="dialog" aria-modal="true" aria-labelledby="kt-title" novalidate><div class="grab" aria-hidden="true"></div>
+<div class="sheet-head"><h1 id="kt-title">Ziele</h1><p class="hint">Trag ein, was du dir vornimmst. Felder kannst du leer lassen. Die Ziele gelten ab ${shortDate(sheet.from)}; frühere Tage behalten ihre damaligen Ziele.</p></div>
+${field("kcal", "kcal")}<div class="kgrid2">${field("protein", "g")}${field("carbs", "g")}${field("fat", "g")}${field("fiber", "g")}</div>
+<p class="hint" id="kt-note" aria-live="polite">${targetNotes(sheet).join(" ")}</p>
+${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
+<button class="primary" type="submit">Speichern</button><button type="button" class="secondary" data-action="close">Abbrechen</button></form></div>`;
+  }
+  function deleteSheet(app2, sheet) {
+    const one = sheet.ids.length === 1;
+    return `<div class="layer" data-action="backdrop"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="kd-title"><div class="grab" aria-hidden="true"></div>
+<div class="sheet-head"><h1 id="kd-title">${one ? "Kopie löschen" : "Kopien löschen"}</h1><p class="hint">${one ? "Diesen Eintrag" : "Unter der Auswahl"} gibt es auch an ${sheet.later} späteren ${sheet.later === 1 ? "Tag" : "Tagen"}.</p></div>
+<button class="primary" data-action="kcal-delete-here">Nur hier löschen</button>
+<button class="secondary" data-action="kcal-delete-later">Auch an allen späteren Tagen löschen</button>
+<button class="textbtn" data-action="kcal-back">Abbrechen</button></div></div>`;
+  }
+
+  // src/ui/long-press.js
+  var HOLD_MS = 420;
+  var SLIP = 10;
+  function watchLongPress(onHold) {
+    let press = null;
+    let fired = false;
+    const cancel = () => {
+      clearTimeout(press?.timer);
+      press = null;
+    };
+    document.addEventListener("pointerdown", (event) => {
+      cancel();
+      fired = false;
+      const el = event.target.closest?.("[data-hold]");
+      if (!el || event.button !== 0) return;
+      const timer = setTimeout(() => {
+        press = null;
+        fired = true;
+        navigator.vibrate?.(30);
+        onHold(el);
+      }, HOLD_MS);
+      press = { timer, x: event.clientX, y: event.clientY };
+    });
+    document.addEventListener("pointermove", (event) => {
+      if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > SLIP) cancel();
+    });
+    for (const type of ["pointerup", "pointercancel", "scroll"]) document.addEventListener(type, cancel, true);
+    document.addEventListener("click", (event) => {
+      if (fired) {
+        fired = false;
+        event.stopPropagation();
+        event.preventDefault();
+      }
+    }, true);
+    document.addEventListener("contextmenu", (event) => {
+      if (event.target.closest?.("[data-hold]")) event.preventDefault();
+    });
+  }
+
   // src/ui/scan.js
   async function canScan() {
     try {
@@ -4337,8 +4440,6 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
   }
 
   // src/ui/kalorien-actions.js
-  var HOLD_MS = 420;
-  var SLIP = 10;
   var monthStart2 = (day) => `${day.slice(0, 7)}-01`;
   function createKalorienController({ app: app2, render: render2, renderSheet, openSheet: openSheet2, closeSheet: closeSheet2, showSnack: showSnack2, online }) {
     const k = { store: null, ready: false, persistent: true, online, day: app2.today, view: "tag", month: monthStart2(app2.today), select: null, list: "favoriten", query: "", results: null, busyCode: "", note: "", importing: false, importNote: "" };
@@ -4417,7 +4518,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     function saveAmount2() {
       const sheet = sheetOf("kcal-amount");
       if (!sheet) return;
-      const quantity = quantityOf(sheet);
+      const quantity = readQuantity(sheet, sheet.food);
       if (!quantity) {
         sheet.error = "Trag eine Menge größer als 0 ein.";
         return renderSheet();
@@ -4521,103 +4622,68 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       }
       return open({ kind: "kcal-delete", ids: entries.map((e) => e.id), later, back: null });
     }
-    const optional2 = (text3, max) => {
-      if (!String(text3 ?? "").trim()) return null;
-      const n = readNumber(text3);
-      return n >= 0 && n <= max ? n : NaN;
+    const complain = (sheet, { error, focus }) => {
+      sheet.error = error;
+      renderSheet();
+      if (focus) document.getElementById(focus)?.focus();
     };
     function saveQuick() {
       const sheet = sheetOf("kcal-quick");
       if (!sheet) return;
-      const kcal2 = readNumber(sheet.kcal);
-      const macros = Object.fromEntries(["protein", "carbs", "fat", "fiber"].map((n) => [n, optional2(sheet[n], 5e3)]));
-      const fail = (error) => {
-        sheet.error = error;
-        renderSheet();
-      };
-      if (!(kcal2 > 0) || kcal2 > 2e4) return fail("Trag die Kalorien als Zahl ein.");
-      if (Object.values(macros).some(Number.isNaN)) return fail("Die Gramm-Angaben müssen Zahlen sein.");
-      if (!isTime(sheet.time)) return fail("Trag eine Uhrzeit ein.");
-      const values = { kcal: kcal2, protein: macros.protein ?? 0, carbs: macros.carbs ?? 0, fat: macros.fat ?? 0, fiber: macros.fiber ?? 0 };
-      const name = String(sheet.name ?? "").trim().slice(0, 80) || "Kalorien";
+      const read2 = readQuick(sheet);
+      if (read2.error) return complain(sheet, read2);
       if (sheet.entryId) {
         const old = k.store.entry(sheet.entryId);
         if (old) {
-          const next = { id: old.id, day: old.day, time: sheet.time, name, ...values, ...macros.fiber === null ? { fiberUnknown: true } : {}, ...old.series ? { series: old.series } : {} };
-          k.store.putEntries([next]);
+          k.store.putEntries([{ id: old.id, day: old.day, time: sheet.time, name: read2.name, ...read2.values, ...read2.fiberUnknown ? { fiberUnknown: true } : {}, ...old.series ? { series: old.series } : {} }]);
           undoable("Eintrag geändert", () => k.store.putEntries([old]));
         }
         return back();
       }
-      const entry = k.store.quick(name, values, sheet.day, sheet.time, macros.fiber === null);
+      const entry = k.store.quick(read2.name, read2.values, sheet.day, sheet.time, read2.fiberUnknown);
       back();
-      return undoable(`${Math.round(kcal2)} kcal eingetragen`, () => k.store.removeEntries([entry]));
+      return undoable(`${Math.round(read2.values.kcal)} kcal eingetragen`, () => k.store.removeEntries([entry]));
     }
     function saveFood() {
       const sheet = sheetOf("kcal-food");
       if (!sheet) return;
-      const fail = (error, focus) => {
-        sheet.error = error;
-        renderSheet();
-        document.getElementById(focus)?.focus();
-      };
-      const name = String(sheet.name ?? "").trim();
-      const portion = sheet.measure === "Portion";
-      const kcal2 = readNumber(sheet.kcal);
-      if (!name) return fail("Gib dem Lebensmittel einen Namen.", "kf-name");
-      if (!(kcal2 >= 0)) return fail("Trag die Kalorien als Zahl ein.", "kf-kcal");
-      if (!portion && kcal2 > MAX_KCAL_100) return fail(`Mehr als ${MAX_KCAL_100} kcal je 100 ${sheet.measure} hat kein Lebensmittel. Gilt der Wert für eine Portion? Dann wähle oben „je Portion“.`, "kf-kcal");
-      if (portion && kcal2 > 5e3) return fail("So viele Kalorien hat keine Portion.", "kf-kcal");
-      const macros = Object.fromEntries(["protein", "carbs", "fat", "fiber"].map((n) => [n, optional2(sheet[n], portion ? 2e3 : 100)]));
-      if (Object.values(macros).some(Number.isNaN)) return fail(portion ? "Die Gramm-Angaben müssen Zahlen sein." : `Je 100 ${sheet.measure} können es höchstens 100 g sein.`, "kf-protein");
-      const portions = [];
-      const pname = String(sheet.pname ?? "").trim();
-      if (!portion && (pname || String(sheet.psize ?? "").trim())) {
-        const size = readNumber(sheet.psize);
-        if (!pname || !(size > 0) || size > 5e3) return fail("Für die eigene Menge braucht es einen Namen und eine Größe.", "kf-pname");
-        portions.push({ name: pname.slice(0, 30), size });
-      }
       const old = sheet.editId ? k.store.food(sheet.editId) : null;
-      const food = {
-        brand: "",
-        photo: "",
-        favourite: false,
-        usedAt: 0,
-        ...old,
-        id: sheet.editId ?? sheet.code ?? `eigen:${crypto.randomUUID()}`,
-        name: name.slice(0, 80),
-        brand: String(sheet.brand ?? "").trim().slice(0, 60),
-        measure: sheet.measure,
-        values: { kcal: kcal2, ...macros },
-        portions: [...portions, ...(old?.portions ?? []).filter((p) => !portions.some((n) => n.name === p.name))],
-        own: true
-      };
-      if (old && old.measure !== food.measure) delete food.last;
-      k.store.putFood(food);
+      const read2 = readFood(sheet, old, sheet.code ?? `eigen:${crypto.randomUUID()}`);
+      if (read2.error) return complain(sheet, read2);
+      k.store.putFood(read2.food);
       if (old) {
         back();
         return undoable("Lebensmittel gespeichert", () => k.store.putFood(old));
       }
       app2.ui.sheet = sheet.back ?? null;
-      return openAmount2(food);
+      return openAmount2(read2.food);
     }
     function saveTarget() {
       const sheet = sheetOf("kcal-target");
       if (!sheet) return;
-      const target = { from: sheet.from, kcal: optional2(sheet.kcal, 2e4) };
-      for (const n of ["protein", "carbs", "fat", "fiber"]) target[n] = optional2(sheet[n], 2e3);
-      if (Object.values(target).some(Number.isNaN)) {
-        sheet.error = "Die Ziele müssen Zahlen sein. Leere Felder sind in Ordnung.";
-        return renderSheet();
-      }
+      const read2 = readTarget(sheet);
+      if (read2.error) return complain(sheet, read2);
       const old = k.store.diary.targets.find((t) => t.from === sheet.from);
-      k.store.putTarget(target);
+      k.store.putTarget(read2.target);
       closeSheet2();
       showSnack2("Ziele gespeichert", old ? () => {
         k.store.putTarget(old);
         redraw();
       } : void 0);
       return redraw();
+    }
+    function saveCode() {
+      const sheet = sheetOf("kcal-scan");
+      if (!sheet) return;
+      const code = normalizeEan(sheet.code ?? "");
+      if (!code) {
+        sheet.state = { text: "Das ist kein gültiger Strichcode. Prüf die Zahlen unter dem Strichcode.", bad: true };
+        renderSheet();
+        return;
+      }
+      stopCamera();
+      sheet.problem = sheet.problem || "aus";
+      byCode(code);
     }
     function search() {
       const input = document.getElementById("kc-q");
@@ -4916,61 +4982,17 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       }
       if (sheet.kind === "kcal-target") {
         const note = document.getElementById("kt-note");
-        if (note) note.textContent = targetNote(sheet);
+        if (note) note.textContent = targetNotes(sheet).join(" ");
       }
       return true;
     }
-    let press = null;
-    let fired = false;
-    const cancel = () => {
-      clearTimeout(press?.timer);
-      press = null;
-    };
-    document.addEventListener("pointerdown", (event) => {
-      cancel();
-      fired = false;
-      const el = event.target.closest?.("[data-hold]");
-      if (!el || event.button !== 0) return;
-      const timer = setTimeout(() => {
-        press = null;
-        fired = true;
-        navigator.vibrate?.(30);
-        actions2[el.dataset.hold]?.(el);
-      }, HOLD_MS);
-      press = { timer, x: event.clientX, y: event.clientY };
-    });
-    document.addEventListener("pointermove", (event) => {
-      if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > SLIP) cancel();
-    });
-    for (const type of ["pointerup", "pointercancel", "scroll"]) document.addEventListener(type, cancel, true);
-    document.addEventListener("click", (event) => {
-      if (fired) {
-        fired = false;
-        event.stopPropagation();
-        event.preventDefault();
-      }
-    }, true);
-    document.addEventListener("contextmenu", (event) => {
-      if (event.target.closest?.("[data-hold]")) event.preventDefault();
-    });
+    watchLongPress((el) => actions2[el.dataset.hold]?.(el));
     return {
       actions: actions2,
       onInput,
       loaded,
-      forms: { "kcal-search": search, "kcal-amount": saveAmount2, "kcal-quick": saveQuick, "kcal-food": saveFood, "kcal-target": saveTarget, "kcal-code": () => {
-        const s = sheetOf("kcal-scan");
-        if (!s) return;
-        const code = normalizeEan(s.code ?? "");
-        if (!code) {
-          s.state = { text: "Das ist kein gültiger Strichcode. Prüf die Zahlen unter dem Strichcode.", bad: true };
-          renderSheet();
-          return;
-        }
-        stopCamera();
-        s.problem = s.problem || "aus";
-        byCode(code);
-      } },
-      sheets: { "kcal-add": addSheet, "kcal-amount": amountSheet, "kcal-quick": quickSheet, "kcal-food": foodSheet, "kcal-scan": scanSheet, "kcal-copy": copySheet, "kcal-target": targetSheet, "kcal-delete": deleteSheet },
+      forms: { "kcal-search": search, "kcal-amount": saveAmount2, "kcal-quick": saveQuick, "kcal-food": saveFood, "kcal-target": saveTarget, "kcal-code": saveCode },
+      sheets: { "kcal-add": addSheet, "kcal-amount": amountSheet2, "kcal-quick": quickSheet, "kcal-food": foodSheet, "kcal-scan": scanSheet, "kcal-copy": copySheet, "kcal-target": targetSheet, "kcal-delete": deleteSheet },
       diary: () => k.store?.diary ?? emptyDiary(),
       restore: async (diary) => {
         await loaded;
@@ -5890,7 +5912,7 @@ ${bannerHtml()}
   }
   function renderLayer(focusSelector) {
     const sheet = app.ui.sheet;
-    const draw = { habit: habitForm, amount: amountSheet2, note: noteSheet, sprint: sprintForm, ...data.sheets, ...garmin.sheets, ...kalorien.sheets, ...training.sheets };
+    const draw = { habit: habitForm, amount: amountSheet, note: noteSheet, sprint: sprintForm, ...data.sheets, ...garmin.sheets, ...kalorien.sheets, ...training.sheets };
     layer.innerHTML = sheet ? draw[sheet.kind](app, sheet) : "";
     document.body.style.overflow = sheet ? "hidden" : "";
     if (sheet && focusSelector) {

@@ -74,6 +74,222 @@
   function shortDate(day) {
     return `${WD_SHORT[weekday(day)]}, ${dayOfMonth(day)}. ${monthName(day)}`;
   }
+  var numericDate = (day) => `${Number(day.slice(8))}.${Number(day.slice(5, 7))}.`;
+
+  // src/core/diary.js
+  var NUTRIENTS = ["kcal", "protein", "carbs", "fat", "fiber"];
+  var NUTRIENT_NAMES = { kcal: "Kalorien", protein: "Eiweiß", carbs: "Kohlenhydrate", fat: "Fett", fiber: "Ballaststoffe" };
+  var MEASURES = ["g", "ml", "Portion"];
+  var LOW_KCAL = 1200;
+  var MAX_KCAL_100 = 900;
+  var emptyDiary = () => ({ foods: [], entries: [], targets: [] });
+  var fold = (s) => String(s).toLocaleLowerCase("de").replace(/ß/g, "ss").normalize("NFD").replace(/\p{M}/gu, "");
+  var two = (n) => String(n).padStart(2, "0");
+  var timeOf = (date) => `${two(date.getHours())}:${two(date.getMinutes())}`;
+  var isTime = (text3) => /^([01]\d|2[0-3]):[0-5]\d$/.test(text3);
+  var isDay = (text3) => typeof text3 === "string" && /^\d{4}-\d{2}-\d{2}$/.test(text3) && addDays(addDays(text3, 1), -1) === text3;
+  function daysBetween(from, to, limit = 366) {
+    const days = [];
+    if (!isDay(from) || !isDay(to)) return days;
+    for (let day = from; day <= to && days.length < limit; day = addDays(day, 1)) days.push(day);
+    return days;
+  }
+  function complete(diary) {
+    return {
+      foods: diary.foods.map((f) => f.values.fiber === void 0 ? { ...f, values: { ...f.values, fiber: null } } : f),
+      entries: diary.entries.map((e) => e.fiber === void 0 ? { ...e, fiber: 0, fiberUnknown: true } : e),
+      targets: diary.targets.map((t) => t.fiber === void 0 ? { ...t, fiber: null } : t)
+    };
+  }
+  var tenth = (n) => Math.round(n * 10) / 10;
+  var sizeOf = (q) => q.count * (q.portion?.size ?? 1);
+  function nutrientsFor(food2, quantity) {
+    const factor = food2.measure === "Portion" ? quantity.count : sizeOf(quantity) / 100;
+    return Object.fromEntries(NUTRIENTS.map((n) => [n, tenth((food2.values[n] ?? 0) * factor)]));
+  }
+  var missingValues = (food2) => NUTRIENTS.filter((n) => food2.values[n] === null);
+  function sum(entries) {
+    return Object.fromEntries(NUTRIENTS.map((n) => [n, tenth(entries.reduce((total, e) => total + e[n], 0))]));
+  }
+  var SMALL_PACK = 250;
+  function usualQuantity(food2) {
+    if (food2.last) return food2.last;
+    if (food2.measure === "Portion") return { count: 1 };
+    const portion = food2.portions.find((p) => p.name !== "Packung" || p.size <= SMALL_PACK);
+    return portion ? { count: 1, portion } : { count: 100 };
+  }
+  var number = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 1 });
+  var num = (n) => number.format(n);
+  function quantityText(quantity, measure) {
+    const { count, portion } = quantity;
+    if (portion) return `${num(count)} × ${portion.name} (${num(sizeOf(quantity))} ${measure})`;
+    if (measure === "Portion") return count === 1 ? "1 Portion" : `${num(count)} Portionen`;
+    return `${num(count)} ${measure}`;
+  }
+  function entryFor(food2, quantity, day, time, id) {
+    return {
+      ...nutrientsFor(food2, quantity),
+      id,
+      day,
+      time,
+      name: food2.name,
+      food: food2.id,
+      measure: food2.measure,
+      quantity,
+      ...food2.values.fiber === null ? { fiberUnknown: true } : {}
+    };
+  }
+  function foodOf(entry, current) {
+    if (!entry.food || !entry.quantity || !entry.measure) return null;
+    const base = entry.measure === "Portion" ? entry.quantity.count : sizeOf(entry.quantity) / 100;
+    if (!(base > 0)) return null;
+    const values = Object.fromEntries(NUTRIENTS.map((n) => [n, entry[n] / base]));
+    if (entry.fiberUnknown) values.fiber = null;
+    const portions = [...current?.portions ?? []];
+    const used = entry.quantity.portion;
+    if (used && !portions.some((p) => p.name === used.name && p.size === used.size)) portions.push(used);
+    return { brand: "", photo: "", favourite: false, own: false, usedAt: 0, ...current, id: entry.food, name: entry.name, measure: entry.measure, values, portions, last: entry.quantity };
+  }
+  function packSize(text3, measure) {
+    const m = /^(?:ca\.?\s*)?(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gram|l|ml|cl|dl|litre|liter)\b/i.exec(String(text3).trim());
+    if (!m) return null;
+    const factors = { kg: ["g", 1e3], g: ["g", 1], gr: ["g", 1], gram: ["g", 1], l: ["ml", 1e3], litre: ["ml", 1e3], liter: ["ml", 1e3], dl: ["ml", 100], cl: ["ml", 10], ml: ["ml", 1] };
+    const [unit, factor] = factors[m[2].toLowerCase()];
+    const size = Number(m[1].replace(",", ".")) * factor;
+    return unit === measure && size > 0 && size <= 5e3 ? size : null;
+  }
+  function foodFromProduct(product, piece) {
+    const { nutrition } = product;
+    if (!nutrition || typeof nutrition !== "object" || nutrition.kcal === null || nutrition.kcal === void 0) return null;
+    const { per, kcal: kcal2, protein, carbs, fat, fiber } = nutrition;
+    const pack = packSize(product.size ?? "", per);
+    const portions = [];
+    if (piece) portions.push(piece);
+    if (product.serving && product.serving !== pack) portions.push({ name: "Portion", size: product.serving });
+    if (pack) portions.push({ name: "Packung", size: pack });
+    return {
+      id: product.code,
+      name: product.name,
+      brand: product.brand ?? "",
+      photo: product.photo ?? "",
+      measure: per,
+      values: { kcal: kcal2, protein: protein ?? null, carbs: carbs ?? null, fat: fat ?? null, fiber: fiber ?? null },
+      portions,
+      favourite: false,
+      own: false,
+      usedAt: 0
+    };
+  }
+  var FOOD_LISTS = { favoriten: "Favoriten", zuletzt: "Zuletzt", eigene: "Eigene" };
+  function listFoods(diary, list3) {
+    const byName = (a, b) => a.name.localeCompare(b.name, "de");
+    if (list3 === "favoriten") return diary.foods.filter((f) => f.favourite).sort(byName);
+    if (list3 === "eigene") return diary.foods.filter((f) => f.own).sort(byName);
+    return diary.foods.filter((f) => f.usedAt).sort((a, b) => b.usedAt - a.usedAt).slice(0, 40);
+  }
+  function searchFoods(foods, query) {
+    const words2 = fold(query).split(/\s+/).filter(Boolean);
+    if (!words2.length) return [];
+    return foods.filter((f) => words2.every((w) => fold(`${f.name} ${f.brand}`).includes(w))).sort((a, b) => Number(b.favourite) - Number(a.favourite) || b.usedAt - a.usedAt);
+  }
+  var entriesOn = (diary, day) => diary.entries.filter((e) => e.day === day);
+  function mealsOf(entries) {
+    const meals = /* @__PURE__ */ new Map();
+    for (const e of entries) meals.set(e.time, [...meals.get(e.time) ?? [], e]);
+    return [...meals].map(([time, list3]) => ({ time, entries: list3 })).sort((a, b) => a.time.localeCompare(b.time));
+  }
+  function targetOn(diary, day) {
+    return diary.targets.filter((t) => t.from <= day).sort((a, b) => b.from.localeCompare(a.from))[0] ?? null;
+  }
+  var kcalFromMacros = (t) => t.protein === null || t.carbs === null || t.fat === null ? null : Math.round(t.protein * 4 + t.carbs * 4 + t.fat * 9 + (t.fiber ?? 0) * 2);
+  function copiesFor(entries, days, newId2) {
+    return days.flatMap((day) => entries.map((e) => ({ ...e, id: newId2(), day })));
+  }
+  var laterCopies = (diary, entry) => entry.series ? diary.entries.filter((e) => e.series === entry.series && e.day > entry.day) : [];
+  function average(diary, days, today2) {
+    const wanted = new Set(days.filter((d) => d <= today2));
+    const entries = diary.entries.filter((e) => wanted.has(e.day));
+    const count = new Set(entries.map((e) => e.day)).size;
+    const total = sum(entries);
+    return { days: count, mean: Object.fromEntries(NUTRIENTS.map((n) => [n, count ? total[n] / count : 0])) };
+  }
+  var proposedTime = (day, now) => day === today(now) ? timeOf(now) : "12:00";
+  function rangeDays(from, to, weekdays, weekdayOf) {
+    const [a, b] = from <= to ? [from, to] : [to, from];
+    return daysBetween(a, b).filter((d) => !weekdays?.length || weekdays.includes(weekdayOf(d)));
+  }
+  var text = (v, max) => typeof v === "string" && v.length <= max;
+  var amount = (v, max) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= max;
+  var nullable = (v, max) => v === null || amount(v, max);
+  var validPortion = (p) => p && typeof p === "object" && text(p.name, 40) && p.name.length > 0 && amount(p.size, 5e3) && p.size > 0;
+  var validQuantity = (q) => q && typeof q === "object" && amount(q.count, 1e5) && q.count > 0 && (q.portion === void 0 || validPortion(q.portion));
+  var PHOTO = /^https:\/\/images\.openfoodfacts\.org\//;
+  function cleanFood(f) {
+    if (!f || typeof f !== "object" || !text(f.id, 80) || !f.id || !text(f.name, 120) || !f.name.trim() || !MEASURES.includes(f.measure)) return null;
+    const v = f.values && typeof f.values === "object" ? f.values : {};
+    const max = f.measure === "Portion" ? 5e3 : 950;
+    const grams = f.measure === "Portion" ? 2e3 : 100;
+    const values = { kcal: nullable(v.kcal, max) ? v.kcal : null };
+    for (const n of ["protein", "carbs", "fat", "fiber"]) values[n] = nullable(v[n] ?? null, grams) ? v[n] ?? null : null;
+    const out = {
+      id: f.id,
+      name: f.name,
+      brand: text(f.brand, 80) ? f.brand : "",
+      photo: text(f.photo, 300) && PHOTO.test(f.photo) ? f.photo : "",
+      measure: f.measure,
+      values,
+      portions: Array.isArray(f.portions) ? f.portions.filter(validPortion).slice(0, 8).map((p) => ({ name: p.name, size: p.size })) : [],
+      favourite: f.favourite === true,
+      own: f.own === true,
+      usedAt: amount(f.usedAt, 1e14) ? f.usedAt : 0
+    };
+    if (validQuantity(f.last)) out.last = f.last.portion ? { count: f.last.count, portion: { name: f.last.portion.name, size: f.last.portion.size } } : { count: f.last.count };
+    return out;
+  }
+  function cleanEntry(e) {
+    if (!e || typeof e !== "object" || !text(e.id, 80) || !e.id || !isDay(e.day) || !isTime(e.time) || !text(e.name, 120)) return null;
+    if (!amount(e.kcal, 2e4) || !["protein", "carbs", "fat", "fiber"].every((n) => amount(e[n], 5e3))) return null;
+    const out = { id: e.id, day: e.day, time: e.time, name: e.name, kcal: e.kcal, protein: e.protein, carbs: e.carbs, fat: e.fat, fiber: e.fiber };
+    if (e.fiberUnknown === true) out.fiberUnknown = true;
+    if (text(e.food, 80) && e.food && MEASURES.includes(e.measure) && validQuantity(e.quantity)) {
+      out.food = e.food;
+      out.measure = e.measure;
+      out.quantity = e.quantity.portion ? { count: e.quantity.count, portion: { name: e.quantity.portion.name, size: e.quantity.portion.size } } : { count: e.quantity.count };
+    }
+    if (text(e.series, 80) && e.series) out.series = e.series;
+    return out;
+  }
+  function cleanTarget(t) {
+    if (!t || typeof t !== "object" || !isDay(t.from)) return null;
+    const out = { from: t.from, kcal: nullable(t.kcal ?? null, 2e4) ? t.kcal ?? null : null };
+    for (const n of ["protein", "carbs", "fat", "fiber"]) out[n] = nullable(t[n] ?? null, 2e3) ? t[n] ?? null : null;
+    return out;
+  }
+  var unique = (list3, key) => [...new Map(list3.map((i) => [key(i), i])).values()];
+  function normalizeDiary(raw) {
+    const list3 = (v, clean2, key) => unique((Array.isArray(v) ? v : []).map((x) => {
+      try {
+        return clean2(x);
+      } catch {
+        return null;
+      }
+    }).filter(Boolean), key);
+    const pre = raw && typeof raw === "object" ? raw : {};
+    const fixed = { foods: Array.isArray(pre.foods) ? pre.foods.filter((f) => f && typeof f === "object" && f.values && typeof f.values === "object") : [], entries: Array.isArray(pre.entries) ? pre.entries.filter((e) => e && typeof e === "object") : [], targets: Array.isArray(pre.targets) ? pre.targets.filter((t) => t && typeof t === "object") : [] };
+    const done = complete(fixed);
+    return { foods: list3(done.foods, cleanFood, (f) => f.id), entries: list3(done.entries, cleanEntry, (e) => e.id), targets: list3(done.targets, cleanTarget, (t) => t.from) };
+  }
+  function mergeDiary(mine, other) {
+    const add = (own, extra, key) => {
+      const have = new Set(own.map(key));
+      return extra.filter((x) => !have.has(key(x)));
+    };
+    const foods = add(mine.foods, other.foods, (f) => f.id);
+    const entries = add(mine.entries, other.entries, (e) => e.id);
+    const targets = add(mine.targets, other.targets, (t) => t.from);
+    const newest = other.entries.reduce((max, e) => e.day > max ? e.day : max, "");
+    return { diary: { foods: [...mine.foods, ...foods], entries: [...mine.entries, ...entries], targets: [...mine.targets, ...targets] }, added: { foods: foods.length, entries: entries.length, targets: targets.length }, newest };
+  }
 
   // src/core/format.js
   function formatNumber(value) {
@@ -288,7 +504,7 @@
   }
 
   // src/core/schedule.js
-  function targetOn(habit, day) {
+  function targetOn2(habit, day) {
     if (habit.type !== "amount") return 1;
     return activeSprint(habit, day)?.target ?? habit.target;
   }
@@ -296,14 +512,14 @@
     return habit.type === "amount" ? value >= target : value >= 1;
   }
   function doneOn(habit, entries, day) {
-    return isDone(habit, valueOn(entries, day), targetOn(habit, day));
+    return isDone(habit, valueOn(entries, day), targetOn2(habit, day));
   }
   function fraction(habit, value, target = habit.target) {
     if (habit.type !== "amount") return value >= 1 ? 1 : 0;
     return Math.max(0, Math.min(1, value / target));
   }
   function fractionOn(habit, entries, day) {
-    return fraction(habit, valueOn(entries, day), targetOn(habit, day));
+    return fraction(habit, valueOn(entries, day), targetOn2(habit, day));
   }
   function firstDay(habit, entries) {
     const days = Object.keys(entries);
@@ -674,7 +890,7 @@
   ];
 
   // src/core/validate.js
-  var isDay = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
+  var isDay2 = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
   var isNum = (n) => typeof n === "number" && Number.isFinite(n);
   var isCount = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
   var isText = (s, max) => typeof s === "string" && s.length <= max;
@@ -688,13 +904,13 @@
     if (s?.kind === "weekly") return isCount(s.times, 1, 7);
     return false;
   }
-  var validSprint = (s) => isObject(s) && isId(s.id) && isDay(s.start) && isCount(s.days, 1, 365) && optional(s.target, (t) => isNum(t) && t > 0) && optional(s.schedule, validSchedule) && optional(s.endedAt, isDay);
-  var validHabit = (h) => isObject(h) && isId(h.id) && isText(h.name, 200) && h.name.trim() !== "" && ["check", "amount"].includes(h.type) && validSchedule(h.schedule) && isDay(h.createdAt) && isNum(h.target) && h.target > 0 && optional(h.unit, (u) => isText(u, 100)) && optional(h.choice, (c) => isObject(c) && isText(c.label, 40) && texts(c.options, 40) && c.options.length >= 1 && c.options.length <= 30) && optional(h.garmin, (g) => ["cardio", "steps", "strength"].includes(g));
+  var validSprint = (s) => isObject(s) && isId(s.id) && isDay2(s.start) && isCount(s.days, 1, 365) && optional(s.target, (t) => isNum(t) && t > 0) && optional(s.schedule, validSchedule) && optional(s.endedAt, isDay2);
+  var validHabit = (h) => isObject(h) && isId(h.id) && isText(h.name, 200) && h.name.trim() !== "" && ["check", "amount"].includes(h.type) && validSchedule(h.schedule) && isDay2(h.createdAt) && isNum(h.target) && h.target > 0 && optional(h.unit, (u) => isText(u, 100)) && optional(h.choice, (c) => isObject(c) && isText(c.label, 40) && texts(c.options, 40) && c.options.length >= 1 && c.options.length <= 30) && optional(h.garmin, (g) => ["cardio", "steps", "strength"].includes(g));
   var validEntry = (e) => isObject(e) && isNum(e.v) && optional(e.t, isNum) && optional(e.n, (n) => isText(n, 2e3)) && optional(e.c, (c) => isText(c, 40)) && optional(e.g, (g) => g === 1) && optional(e.hr, (n) => isCount(n, 20, 260)) && optional(e.hm, (n) => isCount(n, 20, 260)) && optional(e.im, (n) => isCount(n, 0, 1440)) && optional(e.iv, (n) => isCount(n, 0, 1440)) && optional(e.hs, (s) => Array.isArray(s) && s.length <= 120 && s.every((p) => Array.isArray(p) && p.length === 2 && isCount(p[0], 0, 1440) && isCount(p[1], 20, 260)));
   var validExercise = (e) => isObject(e) && isId(e.id) && isText(e.name, 100) && e.name.trim() !== "" && Array.isArray(e.tags) && e.tags.every((t) => TAGS.includes(t)) && optional(e.how, (l) => texts(l, 500)) && optional(e.tips, (l) => texts(l, 500));
   var validPlan = (p) => isObject(p) && isId(p.id) && isText(p.name, 100) && optional(p.habitId, (h) => isText(h, 100)) && optional(p.video, (v) => v === "" || /^[\w-]{11}$/.test(v)) && Array.isArray(p.items) && p.items.every((i) => isObject(i) && optional(i.id, isId) && isId(i.exerciseId) && isCount(i.sets, 1, 10));
   var validSet = (s) => isObject(s) && isId(s.ex) && isCount(s.n, 1, 10) && isCount(s.g, 0, 1e3) && optional(s.w, isNum) && optional(s.r, isNum) && optional(s.note, (n) => isText(n, 500));
-  var validSession = (s) => isObject(s) && isId(s.id) && optional(s.planId, isId) && isText(s.planName, 100) && isDay(s.day) && isNum(s.start) && Array.isArray(s.sets) && s.sets.length <= 500 && s.sets.every(validSet);
+  var validSession = (s) => isObject(s) && isId(s.id) && optional(s.planId, isId) && isText(s.planName, 100) && isDay2(s.day) && isNum(s.start) && Array.isArray(s.sets) && s.sets.length <= 500 && s.sets.every(validSet);
   var filterObject = (object, keep) => Object.fromEntries(Object.entries(isObject(object) ? object : {}).filter(keep));
   function normalize(raw) {
     const base = emptyState();
@@ -703,7 +919,7 @@
     const ids = new Set(habits.map((h) => h.id));
     const entries = {};
     for (const [id, days] of Object.entries(isObject(raw.entries) ? raw.entries : {})) {
-      if (ids.has(id) && isObject(days)) entries[id] = filterObject(days, ([day, entry]) => isDay(day) && validEntry(entry));
+      if (ids.has(id) && isObject(days)) entries[id] = filterObject(days, ([day, entry]) => isDay2(day) && validEntry(entry));
     }
     const theme = ["system", "light", "dark"].includes(raw.settings?.theme) ? raw.settings.theme : "system";
     const t = isObject(raw.training) ? raw.training : {};
@@ -883,6 +1099,384 @@
     }
   }
 
+  // src/core/csv.js
+  function csvCell(value) {
+    let text3 = value === null || value === void 0 ? "" : String(value);
+    if (typeof value === "string" && /^[=+\-@\t\r]/.test(text3)) text3 = `'${text3}`;
+    return /[";\n\r]/.test(text3) ? `"${text3.replace(/"/g, '""')}"` : text3;
+  }
+  function parseCsv(text3) {
+    const rows = [];
+    let row3 = [];
+    let field = "";
+    let quoted = false;
+    const src = text3.replace(/^\uFEFF/, "");
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
+      if (quoted) {
+        if (c === '"' && src[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else if (c === '"') quoted = false;
+        else field += c;
+      } else if (c === '"') quoted = true;
+      else if (c === ";") {
+        row3.push(field);
+        field = "";
+      } else if (c === "\n" || c === "\r") {
+        if (c === "\r" && src[i + 1] === "\n") i++;
+        row3.push(field);
+        field = "";
+        rows.push(row3);
+        row3 = [];
+      } else field += c;
+    }
+    if (field !== "" || row3.length) {
+      row3.push(field);
+      rows.push(row3);
+    }
+    return rows;
+  }
+
+  // src/core/training.js
+  var lines = (text3) => String(text3 ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 12).map((l) => l.slice(0, 300));
+  function emptyTraining() {
+    return { custom: [], videos: {}, plans: [], sessions: [], active: null };
+  }
+  function trainingOf(state) {
+    return { ...emptyTraining(), ...state.training ?? {} };
+  }
+  var change = (state, fn) => ({ ...state, training: fn(trainingOf(state)) });
+  function allExercises(state) {
+    return [...LIBRARY, ...trainingOf(state).custom].sort((a, b) => a.name.localeCompare(b.name, "de"));
+  }
+  function exerciseById(state, id) {
+    return LIBRARY.find((e) => e.id === id) ?? trainingOf(state).custom.find((e) => e.id === id) ?? null;
+  }
+  function exerciseName(state, id) {
+    return exerciseById(state, id)?.name ?? "Gelöschte Übung";
+  }
+  var isLink = (url) => /^https:\/\/\S+$/.test(String(url ?? "").trim());
+  function videoLink(state, exercise) {
+    const own = trainingOf(state).videos[exercise.id];
+    if (isLink(own)) return { kind: "own", url: own.trim(), own: true };
+    if (exercise.video) return { kind: "video", url: `https://www.youtube.com/watch?v=${exercise.video.id}`, title: exercise.video.title, own: false };
+    return { kind: "search", url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${exercise.name} Kurzhantel Ausführung`)}`, own: false };
+  }
+  function validateExercise(input) {
+    const errors = {};
+    if (!input.builtin) {
+      const name = String(input.name ?? "").trim();
+      if (!name) errors.name = "Gib der Übung einen Namen.";
+      if (name.length > 60) errors.name = "Der Name darf höchstens 60 Zeichen haben.";
+      if (!(input.tags?.length > 0)) errors.tags = "Wähle mindestens einen Körperbereich.";
+    }
+    const video2 = String(input.video ?? "").trim();
+    if (video2 && !isLink(video2)) errors.video = "Der Link muss mit https:// beginnen.";
+    return errors;
+  }
+  function saveExercise(state, input) {
+    return change(state, (t) => {
+      const id = input.id ?? newId();
+      const video2 = String(input.video ?? "").trim();
+      const videos = { ...t.videos };
+      if (video2) videos[id] = video2;
+      else delete videos[id];
+      if (input.builtin) return { ...t, videos };
+      const exercise = { id, name: String(input.name).trim(), tags: TAGS.filter((tag) => input.tags.includes(tag)), how: lines(input.how), tips: lines(input.tips) };
+      const custom = t.custom.some((e) => e.id === id) ? t.custom.map((e) => e.id === id ? exercise : e) : [...t.custom, exercise];
+      return { ...t, custom, videos };
+    });
+  }
+  function removeExercise(state, id) {
+    return change(state, (t) => {
+      const videos = { ...t.videos };
+      delete videos[id];
+      return { ...t, custom: t.custom.filter((e) => e.id !== id), videos };
+    });
+  }
+  function validatePlan(state, input) {
+    const errors = {};
+    if (!String(input.name ?? "").trim()) errors.name = "Gib dem Plan einen Namen.";
+    if (!(input.items?.length > 0)) errors.items = "Füge mindestens eine Übung hinzu.";
+    else if (input.items.some((i) => !exerciseById(state, i.exerciseId))) errors.items = "Wähle bei jeder Zeile eine Übung.";
+    else if (input.items.some((i) => !(Number.isInteger(i.sets) && i.sets >= 1 && i.sets <= 10))) errors.items = "Jede Übung braucht 1 bis 10 Sätze.";
+    return errors;
+  }
+  function savePlan(state, input) {
+    const plan = {
+      id: input.id ?? newId(),
+      name: String(input.name).trim(),
+      habitId: input.habitId ?? "",
+      video: /^[\w-]{11}$/.test(input.video ?? "") ? input.video : "",
+      // YouTube-Video, aus dem der Plan stammt
+      // Die letzte Übung kann nichts mehr an eine nächste binden.
+      items: input.items.map((i, k) => ({ id: i.id ?? newId(), exerciseId: i.exerciseId, sets: i.sets, link: Boolean(i.link) && k < input.items.length - 1 }))
+    };
+    return change(state, (t) => ({ ...t, plans: t.plans.some((p) => p.id === plan.id) ? t.plans.map((p) => p.id === plan.id ? plan : p) : [...t.plans, plan] }));
+  }
+  function removePlan(state, id) {
+    return change(state, (t) => ({ ...t, plans: t.plans.filter((p) => p.id !== id) }));
+  }
+  function planById(state, id) {
+    return trainingOf(state).plans.find((p) => p.id === id) ?? null;
+  }
+  function groupsOf(plan) {
+    const groups = [];
+    let open = null;
+    for (const item of plan.items) {
+      if (open) open.push(item);
+      else groups.push(open = [item]);
+      if (!item.link) open = null;
+    }
+    return groups;
+  }
+  function sequence(plan) {
+    const steps = [];
+    groupsOf(plan).forEach((group2, g) => {
+      const rounds = Math.max(...group2.map((i) => i.sets));
+      for (let n = 1; n <= rounds; n++) {
+        for (const item of group2) {
+          if (n <= item.sets) steps.push({ ex: item.exerciseId, n, g });
+        }
+      }
+    });
+    return steps;
+  }
+  function planTotals(plan) {
+    return { exercises: plan.items.length, sets: plan.items.reduce((sum2, i) => sum2 + i.sets, 0) };
+  }
+  function startSession(state, planId, day, now = Date.now()) {
+    const plan = planById(state, planId);
+    if (!plan || trainingOf(state).active) return state;
+    const sets = sequence(plan).map((s) => ({ ...s, w: null, r: null, note: "", done: false }));
+    return change(state, (t) => ({ ...t, active: { id: newId(), planId, planName: plan.name, day, start: now, end: null, sets } }));
+  }
+  var FREE_TRAINING = "Freies Training";
+  function startFreeSession(state, day, now = Date.now()) {
+    if (trainingOf(state).active) return state;
+    return change(state, (t) => ({ ...t, active: { id: newId(), planName: FREE_TRAINING, day, start: now, end: null, sets: [] } }));
+  }
+  function updateSet(state, index, patch) {
+    return change(state, (t) => !t.active ? t : { ...t, active: { ...t.active, sets: t.active.sets.map((s, i) => i === index ? { ...s, ...patch } : s) } });
+  }
+  function lastValues(state, exerciseId, n) {
+    const sessions = [...trainingOf(state).sessions].sort((a, b) => b.start - a.start);
+    for (const session of sessions) {
+      const mine = session.sets.filter((s) => s.ex === exerciseId && (s.w !== null || s.r !== null));
+      if (!mine.length) continue;
+      const hit = mine.find((s) => s.n === n) ?? mine[mine.length - 1];
+      return { w: hit.w, r: hit.r, note: hit.note ?? "", day: session.day };
+    }
+    return null;
+  }
+  function toggleSet(state, index) {
+    const set = trainingOf(state).active?.sets[index];
+    if (!set) return state;
+    if (set.done) return updateSet(state, index, { done: false });
+    const last = lastValues(state, set.ex, set.n);
+    return updateSet(state, index, { done: true, w: set.w ?? last?.w ?? null, r: set.r ?? last?.r ?? null });
+  }
+  var MAX_SETS = 10;
+  function editActive(state, fn) {
+    const active3 = trainingOf(state).active;
+    if (!active3) return state;
+    const sets = fn(active3.sets);
+    return sets === active3.sets ? state : change(state, (t) => ({ ...t, active: { ...active3, sets } }));
+  }
+  var sameBlock = (ex2, g) => (s) => s.ex === ex2 && s.g === g;
+  function addSessionExercise(state, exerciseId, sets, superset = false) {
+    if (!exerciseById(state, exerciseId)) return state;
+    return editActive(state, (list3) => {
+      const lastGroup = list3.reduce((max, s) => Math.max(max, s.g), -1);
+      const g = superset && lastGroup >= 0 ? lastGroup : lastGroup + 1;
+      if (list3.some(sameBlock(exerciseId, g))) return list3;
+      const count = Math.max(1, Math.min(MAX_SETS, sets));
+      return [...list3, ...Array.from({ length: count }, (_, i) => ({ ex: exerciseId, n: i + 1, g, w: null, r: null, note: "", done: false }))];
+    });
+  }
+  function removeSessionExercise(state, exerciseId, g) {
+    return editActive(state, (list3) => list3.some(sameBlock(exerciseId, g)) ? list3.filter((s) => !sameBlock(exerciseId, g)(s)) : list3);
+  }
+  function removeSessionSet(state, index) {
+    return editActive(state, (list3) => {
+      const gone = list3[index];
+      if (!gone) return list3;
+      return list3.filter((_, i) => i !== index).map((s) => sameBlock(gone.ex, gone.g)(s) && s.n > gone.n ? { ...s, n: s.n - 1 } : s);
+    });
+  }
+  function addSessionSet(state, exerciseId, g) {
+    return editActive(state, (list3) => {
+      const mine = list3.filter(sameBlock(exerciseId, g));
+      if (!mine.length || mine.length >= MAX_SETS) return list3;
+      const at = list3.lastIndexOf(mine[mine.length - 1]) + 1;
+      const fresh = { ex: exerciseId, n: mine.length + 1, g, w: null, r: null, note: "", done: false };
+      return [...list3.slice(0, at), fresh, ...list3.slice(at)];
+    });
+  }
+  function itemsFromSession(session) {
+    const blocks = [];
+    for (const s of session.sets) {
+      const block = blocks.find((b) => b.exerciseId === s.ex && b.g === s.g);
+      if (block) block.sets += 1;
+      else blocks.push({ exerciseId: s.ex, g: s.g, sets: 1 });
+    }
+    blocks.sort((a, b) => a.g - b.g);
+    return blocks.map((b, i) => ({ exerciseId: b.exerciseId, sets: b.sets, link: blocks[i + 1]?.g === b.g }));
+  }
+  function sessionChanges(state) {
+    const session = trainingOf(state).active;
+    const none3 = { changed: false, added: [], removed: [], resized: [] };
+    if (!session) return none3;
+    const plan = planById(state, session.planId);
+    const now = itemsFromSession(session);
+    if (!plan) return now.length ? { changed: true, added: now.map((i) => ({ exerciseId: i.exerciseId, sets: i.sets })), removed: [], resized: [] } : none3;
+    const left = [...plan.items];
+    const added = [];
+    const resized = [];
+    for (const item of now) {
+      const at = left.findIndex((p) => p.exerciseId === item.exerciseId);
+      if (at < 0) {
+        added.push({ exerciseId: item.exerciseId, sets: item.sets });
+        continue;
+      }
+      const [was] = left.splice(at, 1);
+      if (was.sets !== item.sets) resized.push({ exerciseId: item.exerciseId, from: was.sets, to: item.sets });
+    }
+    const removed = left.map((p) => ({ exerciseId: p.exerciseId, sets: p.sets }));
+    return { changed: added.length + removed.length + resized.length > 0, added, removed, resized };
+  }
+  function finishSession(state, now = Date.now(), plan = { mode: "once" }) {
+    const active3 = trainingOf(state).active;
+    if (!active3) return state;
+    const source = planById(state, active3.planId);
+    const items = itemsFromSession(active3);
+    let next = change(state, (t) => {
+      const sets = t.active.sets.filter((s) => s.done || s.w !== null || s.r !== null).map((s) => ({ ...s, done: true }));
+      return { ...t, active: null, sessions: [...t.sessions, { ...t.active, sets, end: now }] };
+    });
+    if (!items.length) return next;
+    if (plan.mode === "update" && source) next = savePlan(next, { ...source, items });
+    if (plan.mode === "new") next = savePlan(next, { name: String(plan.name ?? "").trim() || `${active3.planName} (neu)`, habitId: source?.habitId ?? "", video: "", items });
+    return next;
+  }
+  function cancelSession(state) {
+    return change(state, (t) => ({ ...t, active: null }));
+  }
+  function removeSession(state, id) {
+    return change(state, (t) => ({ ...t, sessions: t.sessions.filter((s) => s.id !== id) }));
+  }
+  function sessionSummary(session, now = Date.now()) {
+    const done = session.sets.filter((s) => s.done);
+    return {
+      sets: done.length,
+      total: session.sets.length,
+      volume: done.reduce((sum2, s) => sum2 + (s.w ?? 0) * (s.r ?? 0), 0),
+      minutes: Math.max(0, Math.round(((session.end ?? now) - session.start) / 6e4))
+    };
+  }
+  function lastSessionOf(state, planId) {
+    return trainingOf(state).sessions.filter((s) => s.planId === planId).sort((a, b) => b.start - a.start)[0] ?? null;
+  }
+  function clock(ms) {
+    const s = Math.max(0, Math.floor(ms / 1e3));
+    const two2 = (n) => String(n).padStart(2, "0");
+    const h = Math.floor(s / 3600);
+    return h ? `${h}:${two2(Math.floor(s % 3600 / 60))}:${two2(s % 60)}` : `${Math.floor(s / 60)}:${two2(s % 60)}`;
+  }
+
+  // src/core/backup.js
+  var CSV_COLUMNS = ["Bereich", "Datum", "Gewohnheit", "Wert", "Einheit", "Ziel", "Rhythmus", "Notiz", "Plan", "Übung", "Satz", "Gewicht (kg)", "Wiederholungen", "Dauer (min)", "Bis", "Auswahl", "Daten"];
+  var number2 = (n) => typeof n === "number" && Number.isFinite(n) ? String(n).replace(".", ",") : "";
+  function exportRows(state, diary = null) {
+    const rows = [];
+    const add = (row3) => rows.push(CSV_COLUMNS.map((column) => row3[column] ?? ""));
+    const habits = [...state.habits].sort((a, b) => (a.pos ?? 0) - (b.pos ?? 0));
+    for (const h of habits) {
+      add({ Bereich: "Gewohnheit", Datum: h.createdAt, Gewohnheit: h.name, Einheit: h.unit, Ziel: number2(h.target), Rhythmus: scheduleText(h.schedule), Notiz: h.paused ? "pausiert" : "", Auswahl: h.choice ? `${h.choice.label}: ${h.choice.options.join(", ")}` : "" });
+    }
+    for (const h of habits) {
+      for (const day of Object.keys(state.entries[h.id] ?? {}).sort()) {
+        const entry = state.entries[h.id][day];
+        add({ Bereich: "Eintrag", Datum: day, Gewohnheit: h.name, Wert: number2(entry.v), Einheit: h.unit, Notiz: entry.n, Auswahl: entry.c });
+      }
+    }
+    for (const h of habits) {
+      for (const s of [...h.sprints ?? []].sort((a, b) => a.start.localeCompare(b.start))) {
+        const schedule = sprintSchedule(s);
+        add({ Bereich: "Sprint", Datum: s.start, Gewohnheit: h.name, Wert: number2(s.days), Einheit: "Tage", Ziel: number2(s.target), Rhythmus: schedule ? scheduleText(schedule) : scheduleText(h.schedule), Notiz: s.endedAt ? "vorzeitig beendet" : "", Bis: s.endedAt ?? sprintEnd(s) });
+      }
+    }
+    const training2 = trainingOf(state);
+    for (const plan of training2.plans) {
+      plan.items.forEach((item, i) => {
+        const inSuperset = item.link || plan.items[i - 1]?.link;
+        add({ Bereich: "Plan", Plan: plan.name, Übung: exerciseName(state, item.exerciseId), Satz: number2(item.sets), Notiz: inSuperset ? "Supersatz" : "" });
+      });
+    }
+    for (const session of [...training2.sessions].sort((a, b) => a.start - b.start)) {
+      add({ Bereich: "Training", Datum: session.day, Plan: session.planName, Satz: number2(session.sets.length), "Dauer (min)": number2(Math.max(0, Math.round((session.end - session.start) / 6e4))) });
+      for (const set of session.sets) {
+        add({ Bereich: "Satz", Datum: session.day, Plan: session.planName, Übung: exerciseName(state, set.ex), Satz: number2(set.n), "Gewicht (kg)": number2(set.w), Wiederholungen: number2(set.r), Notiz: set.note });
+      }
+    }
+    if (diary) {
+      const grams = (e) => `E ${number2(e.protein)} · K ${number2(e.carbs)} · F ${number2(e.fat)} · B ${e.fiberUnknown ? "unbekannt" : number2(e.fiber)}`;
+      for (const t of [...diary.targets].sort((x, y) => x.from.localeCompare(y.from))) add({ Bereich: "Kalorienziel", Datum: t.from, Wert: number2(t.kcal), Einheit: "kcal", Notiz: `Eiweiß ${number2(t.protein)} · Kohlenhydrate ${number2(t.carbs)} · Fett ${number2(t.fat)} · Ballaststoffe ${number2(t.fiber)}` });
+      for (const e of [...diary.entries].sort((x, y) => (x.day + x.time).localeCompare(y.day + y.time))) add({ Bereich: "Kalorien", Datum: e.day, Gewohnheit: e.name, Wert: number2(e.kcal), Einheit: "kcal", Notiz: `${e.time} · ${grams(e)}` });
+    }
+    return rows;
+  }
+  var CHUNK = 3e4;
+  var MARK = "B64:";
+  function toBase64(text3) {
+    let binary = "";
+    for (const byte of new TextEncoder().encode(text3)) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  }
+  function fromBase64(code) {
+    return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(code), (c) => c.charCodeAt(0)));
+  }
+  function backupRows(state, now, diary) {
+    const code = toBase64(JSON.stringify({ app: "habit-tracker", exportedAt: now, state, ...diary ? { diary } : {} }));
+    const parts = [];
+    for (let i = 0; i < code.length; i += CHUNK) parts.push(code.slice(i, i + CHUNK));
+    return parts.map((part, i) => CSV_COLUMNS.map((column) => ({ Bereich: "Sicherung", Wert: String(i + 1), Ziel: String(parts.length), Notiz: i === 0 ? "Nicht ändern: Diese Zeilen braucht die App zum Wiederherstellen." : "", Daten: MARK + part })[column] ?? ""));
+  }
+  function exportCsv(state, now = Date.now(), diary = null) {
+    return `\uFEFF${[CSV_COLUMNS, ...exportRows(state, diary), ...backupRows(state, now, diary)].map((row3) => row3.map(csvCell).join(";")).join("\r\n")}\r
+`;
+  }
+  function parseBackup(text3) {
+    const fail2 = (error) => ({ error });
+    if (typeof text3 !== "string" || text3.length > 2e7) return fail2("Die Datei ist zu groß oder nicht lesbar.");
+    const rows = parseCsv(text3);
+    const head = rows[0] ?? [];
+    const at = (name) => head.indexOf(name);
+    if (at("Bereich") < 0 || at("Daten") < 0) return fail2("Das ist keine Sicherung aus dieser App.");
+    const parts = rows.filter((r) => r[at("Bereich")] === "Sicherung").sort((a, b) => Number(a[at("Wert")]) - Number(b[at("Wert")]));
+    if (!parts.length) return fail2("In der Datei fehlt der Teil zum Wiederherstellen. Nimm die Datei so, wie die App sie exportiert hat.");
+    if (parts.length !== Number(parts[0][at("Ziel")]) || parts.some((r) => !String(r[at("Daten")]).startsWith(MARK))) return fail2("Die Sicherung ist unvollständig oder wurde verändert.");
+    let payload;
+    try {
+      payload = JSON.parse(fromBase64(parts.map((r) => r[at("Daten")].slice(MARK.length)).join("")));
+    } catch {
+      return fail2("Die Sicherung ist beschädigt und lässt sich nicht lesen.");
+    }
+    if (payload?.app !== "habit-tracker" || !Array.isArray(payload.state?.habits)) return fail2("Das ist keine Sicherung aus dieser App.");
+    const state = normalize(payload.state);
+    const counts = {
+      habits: state.habits.length,
+      entries: Object.values(state.entries).reduce((sum2, days) => sum2 + Object.keys(days).length, 0),
+      plans: state.training.plans.length,
+      sessions: state.training.sessions.length
+    };
+    const diary = payload.diary && typeof payload.diary === "object" ? normalizeDiary(payload.diary) : null;
+    if (diary) Object.assign(counts, { foods: diary.foods.length, meals: diary.entries.length });
+    return { state, diary, exportedAt: typeof payload.exportedAt === "number" ? payload.exportedAt : null, counts };
+  }
+  var exportFilename = (day) => `habit-tracker-sicherung-${day}.csv`;
+
   // src/core/garmin.js
   var GARMIN_SOURCES = {
     cardio: "Ausdauer",
@@ -909,7 +1503,7 @@
     for (const [pattern, kind] of KINDS) if (pattern.test(key)) return kind;
     return null;
   }
-  var isDay2 = (text3) => /^\d{4}-\d{2}-\d{2}$/.test(text3);
+  var isDay3 = (text3) => /^\d{4}-\d{2}-\d{2}$/.test(text3);
   var gmtMs = (text3) => {
     const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(text3 ?? ""));
     return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
@@ -921,7 +1515,7 @@
       const day = String(a?.startTimeLocal ?? "").slice(0, 10);
       const seconds = Number(a?.duration);
       const kind = activityKind(a?.activityType?.typeKey);
-      if (!isDay2(day) || !kind || !(seconds > 0)) continue;
+      if (!isDay3(day) || !kind || !(seconds > 0)) continue;
       const d = days[day] ?? (days[day] = { cardio: 0, strength: 0, kinds: {}, hrSum: 0, hrTime: 0, max: 0, moderate: 0, vigorous: 0, longest: 0, window: null });
       if (kind === "kraft") {
         d.strength += seconds;
@@ -985,7 +1579,7 @@
     for (const s of Array.isArray(steps) ? steps : []) {
       const day = String(s?.calendarDate ?? "");
       const total = Number(s?.totalSteps);
-      if (isDay2(day) && total > 0) out[day] = Math.round(total);
+      if (isDay3(day) && total > 0) out[day] = Math.round(total);
     }
     return out;
   }
@@ -1064,216 +1658,27 @@
     return { ...state, habits: state.habits.map((h) => h.garmin === "cardio" && !h.choice ? { ...h, choice: { label: "Art", options: [...CARDIO_KINDS_DEFAULT] }, updatedAt: now } : h) };
   }
 
-  // src/core/activities.js
-  var NUMBERS = [
-    "distance",
-    "duration",
-    "elapsedDuration",
-    "movingDuration",
-    "elevationGain",
-    "elevationLoss",
-    "averageSpeed",
-    "maxSpeed",
-    "calories",
-    "bmrCalories",
-    "averageHR",
-    "maxHR",
-    "steps",
-    "lapCount",
-    "averageRunningCadenceInStepsPerMinute",
-    "maxRunningCadenceInStepsPerMinute",
-    "averageBikingCadenceInRevPerMinute",
-    "maxBikingCadenceInRevPerMinute",
-    "avgStrokeCadence",
-    "maxStrokeCadence",
-    "strokes",
-    "avgPower",
-    "maxPower",
-    "normPower",
-    "aerobicTrainingEffect",
-    "anaerobicTrainingEffect",
-    "activityTrainingLoad",
-    "vO2MaxValue",
-    "moderateIntensityMinutes",
-    "vigorousIntensityMinutes",
-    "hrTimeInZone_1",
-    "hrTimeInZone_2",
-    "hrTimeInZone_3",
-    "hrTimeInZone_4",
-    "hrTimeInZone_5",
-    "avgRespirationRate",
-    "minRespirationRate",
-    "maxRespirationRate",
-    "avgStress",
-    "startStress",
-    "endStress",
-    "maxStress",
-    "differenceBodyBattery",
-    "minTemperature",
-    "maxTemperature",
-    "minElevation",
-    "maxElevation",
-    "waterEstimated",
-    "totalSets",
-    "activeSets",
-    "totalReps",
-    "floorsClimbed",
-    "avgStrideLength"
-  ];
-  var TEXTS = ["activityName", "startTimeLocal", "startTimeGMT", "trainingEffectLabel", "aerobicTrainingEffectMessage", "anaerobicTrainingEffectMessage", "locationName"];
-  var ACTIVITIES_MAX = 400;
-  function pickActivity(raw) {
-    const id = Number(raw?.activityId);
-    const start = String(raw?.startTimeLocal ?? "");
-    if (!Number.isSafeInteger(id) || id <= 0 || !/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(start)) return null;
-    const out = { id, type: String(raw?.activityType?.typeKey ?? "").slice(0, 40).replace(/[^a-z0-9_]/gi, "") };
-    for (const key of NUMBERS) {
-      const n = Number(raw[key]);
-      if (raw[key] !== null && raw[key] !== void 0 && Number.isFinite(n) && Math.abs(n) < 1e9) out[key] = Math.round(n * 100) / 100;
-    }
-    for (const key of TEXTS) if (typeof raw[key] === "string" && raw[key]) out[key] = raw[key].slice(0, 80);
-    return out;
-  }
-  function mergeActivities(old, fresh) {
-    const byId2 = /* @__PURE__ */ new Map();
-    for (const a of [...Array.isArray(old) ? old : [], ...fresh]) if (a && Number.isSafeInteger(a.id) && typeof a.startTimeLocal === "string") byId2.set(a.id, a);
-    return [...byId2.values()].sort((a, b) => b.startTimeLocal.localeCompare(a.startTimeLocal)).slice(0, ACTIVITIES_MAX);
-  }
-  var TYPE_NAMES = {
-    elliptical: "Crosstrainer",
-    indoor_rowing: "Rudern (Gerät)",
-    rowing: "Rudern",
-    rowing_v2: "Rudern",
-    indoor_cycling: "Indoor-Radfahren",
-    cycling: "Radfahren",
-    road_biking: "Rennrad",
-    mountain_biking: "Mountainbike",
-    virtual_ride: "Virtuelle Radfahrt",
-    running: "Laufen",
-    treadmill_running: "Laufband",
-    trail_running: "Trailrunning",
-    indoor_running: "Laufen (Halle)",
-    walking: "Gehen",
-    indoor_walking: "Gehen (drinnen)",
-    treadmill_walking: "Laufband gehen",
-    casual_walking: "Spaziergang",
-    speed_walking: "Schnelles Gehen",
-    hiking: "Wandern",
-    strength_training: "Krafttraining",
-    indoor_cardio: "Cardio",
-    cardio: "Cardio",
-    hiit: "HIIT",
-    stair_climbing: "Treppensteigen",
-    stair_stepper: "Stepper",
-    lap_swimming: "Schwimmen (Bahn)",
-    open_water_swimming: "Freiwasserschwimmen",
-    swimming: "Schwimmen",
-    yoga: "Yoga",
-    pilates: "Pilates",
-    breathwork: "Atemübung",
-    fitness_equipment: "Fitnessgerät",
-    other: "Sonstiges"
+  // src/ui/icons.js
+  var svg = (size, width, body) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  var icon = {
+    check: (size = 20) => svg(size, 2.6, '<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+    right: (size = 16) => svg(size, 2.4, '<path d="M9 5l7 7-7 7"/>'),
+    left: (size = 20) => svg(size, 2, '<path d="M15 5l-7 7 7 7"/>'),
+    down: (size = 18) => svg(size, 2, '<path d="M6 9l6 6 6-6"/>'),
+    up: (size = 18) => svg(size, 2, '<path d="M6 15l6-6 6 6"/>'),
+    plus: (size = 18) => svg(size, 2.4, '<path d="M12 5v14M5 12h14"/>'),
+    minus: (size = 18) => svg(size, 2.4, '<path d="M5 12h14"/>'),
+    today: () => svg(22, 2, '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/>'),
+    overview: () => svg(22, 2, '<path d="M5 20V10M12 20V4M19 20v-7"/>'),
+    trash: (size = 20) => svg(size, 2, '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>'),
+    training: () => svg(22, 2, '<path d="M6.5 7v10M3.5 9.5v5M17.5 7v10M20.5 9.5v5M6.5 12h11"/>'),
+    gear: () => svg(22, 1.9, '<circle cx="12" cy="12" r="3"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l1.9-1.5-1.9-3.3-2.3.9a7.6 7.6 0 0 0-2.6-1.5L14.1 2.7h-4.2l-.4 2.4a7.6 7.6 0 0 0-2.6 1.5l-2.3-.9-1.9 3.3 1.9 1.5a7.6 7.6 0 0 0 0 3l-1.9 1.5 1.9 3.3 2.3-.9a7.6 7.6 0 0 0 2.6 1.5l.4 2.4h4.2l.4-2.4a7.6 7.6 0 0 0 2.6-1.5l2.3.9 1.9-3.3z"/>'),
+    scan: () => svg(20, 2, '<path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M8 9v6M11 9v6M14 9v6M17 9v6"/>'),
+    flame: () => svg(20, 2, '<path d="M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3.3 2-4.3.5 1.5 1.3 2.3 2.5 2.3C12 9 11 6 12 3z"/>'),
+    note: () => svg(20, 2, '<path d="M5 5h14v10l-4 4H5zM15 19v-4h4"/>'),
+    star: (size = 20) => svg(size, 2, '<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/>'),
+    food: () => svg(22, 2, '<path d="M7 3v8a2.5 2.5 0 0 0 5 0V3M9.5 3v18M17 3c-1.7 1.5-2.5 3.6-2.5 6.5V13H17v8"/>')
   };
-  var typeName = (type) => TYPE_NAMES[type] ?? (type ? type.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "Aktivität");
-  var activityDay = (a) => a.startTimeLocal.slice(0, 10);
-  var activityClock = (a) => a.startTimeLocal.slice(11, 16);
-  var activityCounts = (a) => activityKind(a.type);
-  var de = (n, digits = 0) => n.toLocaleString("de-DE", { minimumFractionDigits: digits, maximumFractionDigits: digits });
-  function clock(seconds) {
-    const s = Math.round(seconds);
-    const h = Math.floor(s / 3600);
-    const m = Math.floor(s % 3600 / 60);
-    const rest = String(s % 60).padStart(2, "0");
-    return h ? `${h}:${String(m).padStart(2, "0")}:${rest} h` : `${m}:${rest} min`;
-  }
-  var km = (meters) => meters >= 1e3 ? `${de(meters / 1e3, 2)} km` : `${de(meters)} m`;
-  var paced = (type) => /run|walk|hik|treadmill/.test(type);
-  var speed = (type, mps) => paced(type) ? `${clock(1e3 / mps).replace(" min", "")} min/km` : `${de(mps * 3.6, 1)} km/h`;
-  var EFFECT = { NO_BENEFIT: "Kein Nutzen", RECOVERY: "Erholung", MINOR_BENEFIT: "Geringer Nutzen", MAINTAINING: "Erhaltend", IMPROVING: "Verbessernd", HIGHLY_IMPROVING: "Stark verbessernd", OVERREACHING: "Überlastend" };
-  var LABEL = { RECOVERY: "Erholung", AEROBIC_BASE: "Grundlage", TEMPO: "Tempo", LACTATE_THRESHOLD: "Schwelle", SPEED: "Geschwindigkeit", VO2MAX: "VO2max", ANAEROBIC_CAPACITY: "Anaerob", SPRINT: "Sprint", UNKNOWN: "" };
-  var words = (table, text3) => {
-    const key = String(text3 ?? "").toUpperCase().replace(/_\d+$/, "");
-    return table[key] ?? Object.entries(table).find(([k]) => key.startsWith(k))?.[1] ?? "";
-  };
-  var effect = (value, message) => `${de(value, 1)}${words(EFFECT, message) ? ` · ${words(EFFECT, message)}` : ""}`;
-  function heartZones(a) {
-    const seconds = [1, 2, 3, 4, 5].map((z) => a[`hrTimeInZone_${z}`] ?? 0);
-    const total = seconds.reduce((x, y) => x + y, 0);
-    return total > 0 ? seconds.map((s, i) => ({ zone: i + 1, seconds: s, share: s / total })) : [];
-  }
-  function activityFacts(a) {
-    const has = (key) => a[key] !== void 0 && a[key] !== null;
-    const row2 = (rows, label, key, format) => {
-      if (has(key) && (a[key] !== 0 || key === "differenceBodyBattery")) rows.push([label, format(a[key])]);
-    };
-    const groups = [];
-    const add = (title, build) => {
-      const rows = [];
-      build(rows);
-      if (rows.length) groups.push({ title, rows });
-    };
-    add("Überblick", (r) => {
-      row2(r, "Dauer", "duration", clock);
-      if (has("movingDuration") && Math.abs(a.movingDuration - (a.duration ?? 0)) >= 5) row2(r, "Zeit in Bewegung", "movingDuration", clock);
-      if (has("elapsedDuration") && Math.abs(a.elapsedDuration - (a.duration ?? 0)) >= 5) row2(r, "Verstrichene Zeit", "elapsedDuration", clock);
-      row2(r, "Distanz", "distance", km);
-      row2(r, paced(a.type) ? "Ø Tempo" : "Ø Geschwindigkeit", "averageSpeed", (v) => speed(a.type, v));
-      row2(r, paced(a.type) ? "Bestes Tempo" : "Max. Geschwindigkeit", "maxSpeed", (v) => speed(a.type, v));
-      row2(r, "Kalorien gesamt", "calories", (v) => `${de(v)} kcal`);
-      if (has("calories") && has("bmrCalories") && a.calories > a.bmrCalories) r.push(["Davon aktiv", `${de(a.calories - a.bmrCalories)} kcal`]);
-      row2(r, "Schritte", "steps", (v) => de(v));
-      row2(r, "Runden", "lapCount", (v) => de(v));
-    });
-    add("Herzfrequenz", (r) => {
-      row2(r, "Ø Puls", "averageHR", (v) => `${de(v)} S/min`);
-      row2(r, "Spitzenpuls", "maxHR", (v) => `${de(v)} S/min`);
-    });
-    add("Trainingswirkung", (r) => {
-      row2(r, "Aerob", "aerobicTrainingEffect", (v) => effect(v, a.aerobicTrainingEffectMessage));
-      row2(r, "Anaerob", "anaerobicTrainingEffect", (v) => effect(v, a.anaerobicTrainingEffectMessage));
-      if (words(LABEL, a.trainingEffectLabel)) r.push(["Hauptnutzen", words(LABEL, a.trainingEffectLabel)]);
-      row2(r, "Trainingsbelastung", "activityTrainingLoad", (v) => de(v));
-      row2(r, "VO2max", "vO2MaxValue", (v) => de(v));
-    });
-    add("Intensitätsminuten", (r) => {
-      const moderate = a.moderateIntensityMinutes ?? 0;
-      const vigorous = a.vigorousIntensityMinutes ?? 0;
-      if (!moderate && !vigorous) return;
-      r.push(["Einfach (moderat)", `${de(moderate)} min`], ["Intensiv", `${de(vigorous)} min, zählt doppelt: ${de(2 * vigorous)}`], ["Gesamt", `${de(moderate + 2 * vigorous)} min`]);
-    });
-    add("Bewegung", (r) => {
-      row2(r, "Ø Schrittfrequenz", "averageRunningCadenceInStepsPerMinute", (v) => `${de(v)} Schritte/min`);
-      row2(r, "Max. Schrittfrequenz", "maxRunningCadenceInStepsPerMinute", (v) => `${de(v)} Schritte/min`);
-      row2(r, "Ø Schrittlänge", "avgStrideLength", (v) => `${de(v / 100, 2)} m`);
-      row2(r, "Ø Trittfrequenz", "averageBikingCadenceInRevPerMinute", (v) => `${de(v)} U/min`);
-      row2(r, "Max. Trittfrequenz", "maxBikingCadenceInRevPerMinute", (v) => `${de(v)} U/min`);
-      row2(r, "Ø Schlagfrequenz", "avgStrokeCadence", (v) => `${de(v)} Schläge/min`);
-      row2(r, "Max. Schlagfrequenz", "maxStrokeCadence", (v) => `${de(v)} Schläge/min`);
-      row2(r, "Schläge", "strokes", (v) => de(v));
-      row2(r, "Ø Leistung", "avgPower", (v) => `${de(v)} W`);
-      row2(r, "Max. Leistung", "maxPower", (v) => `${de(v)} W`);
-      row2(r, "Normalisierte Leistung", "normPower", (v) => `${de(v)} W`);
-      row2(r, "Sätze", "totalSets", (v) => has("activeSets") ? `${de(a.activeSets)} aktiv von ${de(v)}` : de(v));
-      row2(r, "Wiederholungen", "totalReps", (v) => de(v));
-    });
-    add("Höhe", (r) => {
-      row2(r, "Anstieg", "elevationGain", (v) => `${de(v)} m`);
-      row2(r, "Abstieg", "elevationLoss", (v) => `${de(v)} m`);
-      row2(r, "Niedrigster Punkt", "minElevation", (v) => `${de(v)} m`);
-      row2(r, "Höchster Punkt", "maxElevation", (v) => `${de(v)} m`);
-      row2(r, "Stockwerke", "floorsClimbed", (v) => de(v));
-    });
-    add("Körper", (r) => {
-      row2(r, "Ø Atemfrequenz", "avgRespirationRate", (v) => `${de(v)} Atemzüge/min`);
-      if (has("minRespirationRate") && has("maxRespirationRate")) r.push(["Atemfrequenz von bis", `${de(a.minRespirationRate)} bis ${de(a.maxRespirationRate)}`]);
-      row2(r, "Ø Stress", "avgStress", (v) => de(v));
-      if (has("startStress") && has("endStress")) r.push(["Stress Beginn und Ende", `${de(a.startStress)} → ${de(a.endStress)}`]);
-      row2(r, "Body Battery", "differenceBodyBattery", (v) => `${v > 0 ? "+" : ""}${de(v)}`);
-      row2(r, "Geschätzter Schweißverlust", "waterEstimated", (v) => `${de(v)} ml`);
-      if (has("minTemperature") && has("maxTemperature")) r.push(["Temperatur", `${de(a.minTemperature)} bis ${de(a.maxTemperature)} °C`]);
-    });
-    return groups;
-  }
 
   // src/core/stats.js
   function countDue(habit, entries, days, today2) {
@@ -1440,77 +1845,6 @@
     });
   }
 
-  // src/core/dashboard.js
-  function dashboardHabits(state) {
-    const live = state.habits.filter((h) => !h.paused);
-    const pick = (source, pattern, amountOnly = false) => live.find((h) => h.garmin === source) ?? live.find((h) => pattern.test(h.name) && (!amountOnly || h.type === "amount")) ?? null;
-    return { steps: pick("steps", /schritt|steps/i, true), cardio: pick("cardio", /ausdauer|cardio/i), strength: pick("strength", /kraft|strength/i) };
-  }
-  function periodSummary(habit, entries, from, to) {
-    const first = lifeStart(habit, entries);
-    const start = from < first ? first : from;
-    const out = { days: Math.max(0, diffDays(start, to) + 1), total: 0, count: 0, hit: 0, best: null, last: null, hr: 0, max: 0, moderate: 0, vigorous: 0 };
-    let hrSum = 0;
-    let hrWeight = 0;
-    for (let d = start; d <= to; d = addDays(d, 1)) {
-      const e = entries[d];
-      if (!(e?.v > 0)) continue;
-      out.total += e.v;
-      out.count += 1;
-      out.last = d;
-      if (e.v >= habit.target) out.hit += 1;
-      if (!out.best || e.v > out.best.value) out.best = { day: d, value: e.v };
-      if (e.hr) {
-        hrSum += e.hr * e.v;
-        hrWeight += e.v;
-      }
-      out.max = Math.max(out.max, e.hm ?? 0);
-      out.moderate += e.im ?? 0;
-      out.vigorous += e.iv ?? 0;
-    }
-    out.hr = hrWeight ? Math.round(hrSum / hrWeight) : 0;
-    out.intensity = out.moderate + 2 * out.vigorous;
-    return out;
-  }
-  var DASH_PERIODS = { tage7: "7 Tage", wochen4: "4 Wochen", wochen8: "8 Wochen" };
-  function dashRange(period, today2) {
-    if (period === "tage7") {
-      const from2 = addDays(today2, -6);
-      const buckets2 = Array.from({ length: 7 }, (_, i) => {
-        const d = addDays(from2, i);
-        return { start: d, end: d, label: WD_SHORT[weekday(d)], name: WD_SHORT[weekday(d)], current: d === today2 };
-      });
-      return { period, unit: "day", from: from2, to: today2, prevFrom: addDays(from2, -7), prevTo: addDays(from2, -1), buckets: buckets2 };
-    }
-    const n = period === "wochen4" ? 4 : 8;
-    const monday = weekStart(today2);
-    const from = addDays(monday, -7 * (n - 1));
-    const buckets = Array.from({ length: n }, (_, i) => {
-      const start = addDays(from, 7 * i);
-      return { start, end: addDays(start, 6), label: String(isoWeek(start)), name: `KW ${isoWeek(start)}`, current: start === monday };
-    });
-    return { period: n === 4 ? "wochen4" : "wochen8", unit: "week", from, to: today2, prevFrom: addDays(from, -7 * n), prevTo: addDays(from, -1), buckets };
-  }
-  function bucketValues(entries, buckets, today2) {
-    return buckets.map((b) => {
-      const out = { ...b, total: 0, count: 0, moderate: 0, vigorous: 0, days: Math.max(0, diffDays(b.start, b.end > today2 ? today2 : b.end) + 1) };
-      for (let d = b.start; d <= b.end; d = addDays(d, 1)) {
-        const e = entries[d];
-        if (!(e?.v > 0)) continue;
-        out.total += e.v;
-        out.count += 1;
-        out.moderate += e.im ?? 0;
-        out.vigorous += e.iv ?? 0;
-      }
-      out.intensity = out.moderate + 2 * out.vigorous;
-      return out;
-    });
-  }
-  function changePercent(now, nowDays, before, beforeDays) {
-    if (!(before > 0) || !(beforeDays > 0) || !(nowDays > 0)) return null;
-    return Math.round((now / nowDays - before / beforeDays) / (before / beforeDays) * 100);
-  }
-
   // src/core/streaks.js
   function currentDays(habit, entries, today2) {
     const start = firstDay(habit, entries);
@@ -1569,7 +1903,7 @@
   var esc = escapeHtml;
   var fmt = formatNumber;
   function amountText(habit, entries, day) {
-    return `${fmt(valueOn(entries, day))} von ${fmt(targetOn(habit, day))} ${esc(habit.unit)}`;
+    return `${fmt(valueOn(entries, day))} von ${fmt(targetOn2(habit, day))} ${esc(habit.unit)}`;
   }
   function streakText(habit, entries, today2) {
     const n = currentStreak(habit, entries, today2);
@@ -1607,809 +1941,6 @@
     return parts.join(" · ");
   }
 
-  // src/ui/charts.js
-  var compact = (n) => n >= 1e4 ? `${(Math.round(n / 100) / 10).toLocaleString("de-DE")}k` : fmt(n >= 100 ? Math.round(n) : Math.round(n * 10) / 10);
-  var round = (n) => fmt(n >= 100 ? Math.round(n) : Math.round(n * 10) / 10);
-  function barChart({ buckets, target = 0, caption, goalText = "", axis = "" }) {
-    const top = Math.max(target, ...buckets.map((b) => b.value)) || 1;
-    const bars = buckets.map((b) => {
-      const height = Math.round(b.value / top * 100);
-      const met = target > 0 && b.value >= target;
-      return `<div class="wbar${b.current ? " current" : ""}${met ? " met" : ""}"><span class="num">${b.value > 0 ? compact(b.value) : ""}</span><div class="col"><i style="height:${b.value > 0 ? Math.max(height, 3) : 0}%"></i></div><small>${b.label}</small></div>`;
-    }).join("");
-    const summary2 = buckets.map((b) => `${b.name}: ${round(b.value)}`).join(", ");
-    const goal = target > 0 ? `<div class="plot"><div class="goal" style="bottom:${Math.round(target / top * 100)}%"></div></div>` : "";
-    const legend = [goalText ? `<span><i class="dash"></i>${goalText}</span>` : "", target > 0 ? '<span><i class="sw double"></i>Ziel erreicht</span>' : "", axis ? `<span>${axis}</span>` : ""].filter(Boolean).join("");
-    return `<div class="card wchart"><p class="hint">${caption}</p>
-<div class="wbars" role="img" aria-label="${caption}. ${summary2}.${goalText ? ` ${goalText}.` : ""}">${goal}${bars}</div>
-${legend ? `<p class="hint wlegend">${legend}</p>` : ""}</div>`;
-  }
-  function weekChart({ weeks, target = 0, what, goalText = "" }) {
-    return barChart({ buckets: weeks.map((w) => ({ ...w, label: String(isoWeek(w.start)), name: `KW ${isoWeek(w.start)}` })), target, caption: `Letzte 8 Wochen · ${what}`, goalText, axis: "Unten: Kalenderwoche" });
-  }
-  function intensityBars({ buckets, caption, first = "Woche" }) {
-    const top = Math.max(1, ...buckets.map((w) => w.total));
-    const bars = buckets.map((w) => `<div class="wbar${w.current ? " current" : ""}"><span class="num">${w.total || ""}</span><div class="col stackcol"><i class="double" style="height:${2 * w.vigorous / top * 100}%"></i><i class="single" style="height:${w.moderate / top * 100}%"></i></div><small>${w.label}</small></div>`).join("");
-    const rows = [...buckets].reverse().map((w) => `<tr${w.current ? ' class="current"' : ""}><th scope="row">${w.name}</th><td>${w.moderate}</td><td>${w.vigorous} <small>× 2 = ${2 * w.vigorous}</small></td><td><b>${w.total}</b></td></tr>`).join("");
-    return `<div class="card wchart"><p class="hint">${caption}</p>
-<div class="wbars" role="img" aria-label="${caption}. ${buckets.map((w) => `${w.name}: ${w.total}`).join(", ")}.">${bars}</div>
-<p class="hint wlegend"><span><i class="sw single"></i>einfach (moderat)</span><span><i class="sw double"></i>doppelt (intensiv × 2)</span></p>
-<table class="itable"><thead><tr><th scope="col">${first}</th><th scope="col">Einfach</th><th scope="col">Intensiv</th><th scope="col">Gesamt</th></tr></thead><tbody>${rows}</tbody></table>
-<p class="hint">Aus den Ausdauer-Einheiten der Uhr. Intensive Minuten zählen doppelt, wie bei Garmin.</p></div>`;
-  }
-  function intensityChart(weeks) {
-    return intensityBars({ buckets: weeks.map((w) => ({ ...w, label: String(isoWeek(w.start)), name: `KW ${isoWeek(w.start)}` })), caption: "Letzte 8 Wochen · gesamt pro Woche" });
-  }
-  var tile = (value, label, sub = "") => `<div class="tile"><b class="num">${value}</b><span>${label}</span>${sub ? `<small>${sub}</small>` : ""}</div>`;
-  function heartLine(series, label) {
-    if (series.length < 2) return "";
-    const W = 300;
-    const H = 64;
-    const last = series[series.length - 1][0] || 1;
-    const low = Math.min(...series.map((p) => p[1]));
-    const high = Math.max(...series.map((p) => p[1]));
-    const y = (bpm) => high === low ? H / 2 : H - 4 - (bpm - low) / (high - low) * (H - 8);
-    const points = series.map(([m, bpm]) => `${(m / last * W).toFixed(1)},${y(bpm).toFixed(1)}`).join(" ");
-    return `<div class="hline"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${label}"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
-<p class="hint"><span>Puls ${low} bis ${high}</span><span>${last} Min.</span></p></div>`;
-  }
-
-  // src/ui/icons.js
-  var svg = (size, width, body) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
-  var icon = {
-    check: (size = 20) => svg(size, 2.6, '<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
-    right: (size = 16) => svg(size, 2.4, '<path d="M9 5l7 7-7 7"/>'),
-    left: (size = 20) => svg(size, 2, '<path d="M15 5l-7 7 7 7"/>'),
-    down: (size = 18) => svg(size, 2, '<path d="M6 9l6 6 6-6"/>'),
-    up: (size = 18) => svg(size, 2, '<path d="M6 15l6-6 6 6"/>'),
-    plus: (size = 18) => svg(size, 2.4, '<path d="M12 5v14M5 12h14"/>'),
-    minus: (size = 18) => svg(size, 2.4, '<path d="M5 12h14"/>'),
-    today: () => svg(22, 2, '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/>'),
-    overview: () => svg(22, 2, '<path d="M5 20V10M12 20V4M19 20v-7"/>'),
-    trash: (size = 20) => svg(size, 2, '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>'),
-    training: () => svg(22, 2, '<path d="M6.5 7v10M3.5 9.5v5M17.5 7v10M20.5 9.5v5M6.5 12h11"/>'),
-    dashboard: () => svg(22, 2, '<path d="M4 13a8 8 0 0 1 16 0"/><path d="M12 13l4-4"/><path d="M4 18h16"/>'),
-    gear: () => svg(22, 1.9, '<circle cx="12" cy="12" r="3"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l1.9-1.5-1.9-3.3-2.3.9a7.6 7.6 0 0 0-2.6-1.5L14.1 2.7h-4.2l-.4 2.4a7.6 7.6 0 0 0-2.6 1.5l-2.3-.9-1.9 3.3 1.9 1.5a7.6 7.6 0 0 0 0 3l-1.9 1.5 1.9 3.3 2.3-.9a7.6 7.6 0 0 0 2.6 1.5l.4 2.4h4.2l.4-2.4a7.6 7.6 0 0 0 2.6-1.5l2.3.9 1.9-3.3z"/>'),
-    star: (size = 20) => svg(size, 2, '<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/>'),
-    food: () => svg(22, 2, '<path d="M7 3v8a2.5 2.5 0 0 0 5 0V3M9.5 3v18M17 3c-1.7 1.5-2.5 3.6-2.5 6.5V13H17v8"/>'),
-    settings: () => svg(22, 2, '<path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="2.5"/><circle cx="9" cy="17" r="2.5"/>')
-  };
-
-  // src/ui/activity-view.js
-  var ZONE_NAMES = ["Aufwärmen", "Leicht", "Aerob", "Schwelle", "Maximum"];
-  function zonesBlock(a) {
-    const zones = heartZones(a);
-    if (!zones.length) return "";
-    const rows = [...zones].reverse().map((z) => `<div class="zrow z${z.zone}"><p><b>Zone ${z.zone}</b><span>${ZONE_NAMES[z.zone - 1]}</span></p><div class="track" aria-hidden="true"><div style="width:${Math.round(z.share * 100)}%"></div></div><p class="num">${clock(z.seconds)} · ${Math.round(z.share * 100)} %</p></div>`).join("");
-    return `<div class="stack"><h2 class="label">Zeit in Pulsbereichen</h2><div class="card zones-card">${rows}</div></div>`;
-  }
-  function heartBlock(a, sheet) {
-    if (sheet.series?.length >= 2) return `<div class="stack"><h2 class="label">Pulsverlauf</h2><div class="card hcard">${heartLine(sheet.series, `Pulsverlauf am ${shortDate(activityDay(a))}`)}</div></div>`;
-    const text3 = { loading: "Pulsverlauf wird geladen …", error: "Der Pulsverlauf konnte gerade nicht geladen werden.", none: "Für diese Aktivität gibt es keinen Pulsverlauf." }[sheet.heart];
-    return text3 ? `<p class="hint u-inset" role="status">${text3}</p>` : "";
-  }
-  function activityRow(a) {
-    const counts = activityCounts(a);
-    const facts = [a.duration ? clock(a.duration) : "", a.averageHR ? `Ø ${Math.round(a.averageHR)} S/min` : "", a.distance ? `${(a.distance / 1e3).toLocaleString("de-DE", { maximumFractionDigits: 1 })} km` : ""].filter(Boolean).join(" · ");
-    return `<button class="arow" data-action="activity-open" data-id="${a.id}"><span class="arow-main"><b>${esc(typeName(a.type))}</b><span>${shortDate(activityDay(a))} · ${activityClock(a)} Uhr${counts ? "" : " · wird nicht gezählt"}</span></span><span class="arow-side num">${facts}</span>${icon.right()}</button>`;
-  }
-  function activitySheet(app2, sheet) {
-    const a = (app2.garmin?.activities ?? []).find((x) => x.id === sheet.id);
-    if (!a) {
-      return `<div class="layer" data-action="backdrop"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="act-title"><div class="grab" aria-hidden="true"></div>
-<div class="sheet-head"><h1 id="act-title">Aktivität</h1></div><p class="hint">Diese Aktivität ist auf diesem Gerät nicht mehr gespeichert. Gleiche Garmin neu ab.</p>
-<button type="button" class="secondary" data-action="close">Schließen</button></div></div>`;
-    }
-    const counts = activityCounts(a);
-    const countsText = counts === "kraft" ? "Zählt als Krafttraining" : counts ? `Zählt bei Ausdauer als ${esc(counts)}` : "Wird in der App nicht gezählt";
-    const name = a.activityName && a.activityName !== typeName(a.type) ? `<p class="hint">${esc(a.activityName)}${a.locationName ? ` · ${esc(a.locationName)}` : ""}</p>` : "";
-    const top = [a.duration ? [clock(a.duration).replace(/ (min|h)$/, ""), "Dauer"] : null, a.averageHR ? [Math.round(a.averageHR), "Ø Puls"] : null, a.calories ? [Math.round(a.calories).toLocaleString("de-DE"), "kcal"] : null].filter(Boolean);
-    const groups = activityFacts(a).map((g) => `<div class="stack"><h2 class="label">${g.title}</h2><dl class="card facts-list">${g.rows.map(([label, value]) => `<div><dt>${label}</dt><dd class="num">${esc(value)}</dd></div>`).join("")}</dl></div>`).join("");
-    return `<div class="layer" data-action="backdrop"><div class="page" role="dialog" aria-modal="true" aria-labelledby="act-title">
-<div class="page-top"><button type="button" data-action="close">Schließen</button></div>
-<div class="page-title"><h1 class="title" id="act-title">${esc(typeName(a.type))}</h1><p class="date u-plain">${longDate(activityDay(a))} · ${activityClock(a)} Uhr</p>${name}</div>
-<div class="page-body act-body">
-${top.length ? `<div class="kpis">${top.map(([big, label]) => `<div><b>${big}</b><span>${label}</span></div>`).join("")}</div>` : ""}
-<p class="hint u-inset">${countsText}</p>
-${heartBlock(a, sheet)}
-${zonesBlock(a)}
-${groups || '<p class="hint u-inset">Zu dieser Aktivität hat die Uhr keine weiteren Angaben geliefert.</p>'}
-<p class="hint u-inset">Quelle: Garmin Connect. Gezeigt wird, was die Uhr für diese Aktivität aufgezeichnet hat.</p>
-</div>
-<div class="page-foot"><button type="button" class="secondary" data-action="close">Schließen</button></div>
-</div></div>`;
-  }
-
-  // src/ui/dashboard.js
-  var LIST_MAX = 15;
-  var numericDate = (day) => `${Number(day.slice(8))}.${Number(day.slice(5, 7))}.`;
-  var weekly = (value, days) => value / (Math.max(days, 7) / 7);
-  var weekTarget = (habit) => {
-    const s = habit.schedule;
-    return s.kind === "weekly" ? s.times : s.kind === "weekdays" ? s.days.length : 7;
-  };
-  function load(app2, habit, range2) {
-    const entries = entriesOf(app2.data, habit.id);
-    return {
-      entries,
-      now: periodSummary(habit, entries, range2.from, range2.to),
-      before: periodSummary(habit, entries, range2.prevFrom, range2.prevTo),
-      buckets: bucketValues(entries, range2.buckets, app2.today)
-    };
-  }
-  function kpi({ label, value, unit, goal = null, goalText = "", change: change2 = null, empty = false }) {
-    if (empty) return `<div class="kcard"><p class="klabel">${label}</p><p class="kvalue"><b class="num">–</b></p><p class="kline">Noch keine Daten</p></div>`;
-    const reached = goal !== null && value >= goal;
-    const goalLine = goal === null ? goalText ? `<p class="kline">${goalText}</p>` : "" : `<p class="kline ${reached ? "ok" : "low"}"><i aria-hidden="true"></i>${goalText} · ${reached ? "erreicht" : "nicht erreicht"}</p>`;
-    const changeLine = change2 === null ? '<p class="kline">kein Vergleich davor</p>' : `<p class="kline">${change2 > 0 ? "▲ +" : change2 < 0 ? "▼ " : "● "}${change2} % zum Zeitraum davor</p>`;
-    return `<div class="kcard"><p class="klabel">${label}</p><p class="kvalue"><b class="num">${round(value)}</b><span>${unit}</span></p>${goalLine}${changeLine}</div>`;
-  }
-  function section(title, habit, body) {
-    return `<section class="stack dash-sec"><div class="dash-head"><h2 class="label">${title}</h2>${habit ? `<button class="textbtn" data-action="open" data-id="${habit.id}">Details</button>` : ""}</div>${body}</section>`;
-  }
-  var none = (text3) => `<p class="hint u-inset">${text3}</p>`;
-  function dashboard(app2) {
-    const range2 = dashRange(app2.ui.dashPeriod, app2.today);
-    const byDay = range2.unit === "day";
-    const axis = byDay ? "" : "Unten: Kalenderwoche";
-    const span = byDay ? "je Tag" : "je Woche";
-    const { steps, cardio, strength } = dashboardHabits(app2.data);
-    const S = steps ? load(app2, steps, range2) : null;
-    const C = cardio ? load(app2, cardio, range2) : null;
-    const K = strength ? load(app2, strength, range2) : null;
-    const hasIntensity = Boolean(C && (C.now.intensity || C.before.intensity));
-    const cards = [];
-    if (S) cards.push(kpi({ label: "Schritte", unit: "Ø pro Tag", value: S.now.days ? S.now.total / S.now.days : 0, goal: steps.target, goalText: `Ziel ${fmt(steps.target)}`, change: changePercent(S.now.total, S.now.days, S.before.total, S.before.days), empty: !S.now.count }));
-    if (C && cardio.type === "amount") cards.push(kpi({ label: "Ausdauer", unit: `${esc(cardio.unit)} pro Woche`, value: weekly(C.now.total, C.now.days), goal: cardio.target * weekTarget(cardio), goalText: `Ziel ${fmt(cardio.target * weekTarget(cardio))}`, change: changePercent(C.now.total, C.now.days, C.before.total, C.before.days), empty: !C.now.count }));
-    else if (C) cards.push(kpi({ label: "Ausdauer", unit: "Einheiten pro Woche", value: weekly(C.now.count, C.now.days), goal: weekTarget(cardio), goalText: `Ziel ${weekTarget(cardio)}`, change: changePercent(C.now.count, C.now.days, C.before.count, C.before.days), empty: !C.now.count }));
-    if (hasIntensity) cards.push(kpi({ label: "Intensitätsminuten", unit: "pro Woche", value: weekly(C.now.intensity, C.now.days), goalText: `${C.now.moderate} einfach · ${C.now.vigorous} intensiv`, change: changePercent(C.now.intensity, C.now.days, C.before.intensity, C.before.days), empty: !C.now.intensity }));
-    if (K) cards.push(kpi({ label: "Krafttraining", unit: "pro Woche", value: weekly(K.now.count, K.now.days), goal: weekTarget(strength), goalText: `Ziel ${weekTarget(strength)}`, change: changePercent(K.now.count, K.now.days, K.before.count, K.before.days), empty: !K.now.count }));
-    const parts = [];
-    if (S) {
-      parts.push(section("Schritte", steps, !S.now.count ? none("In diesem Zeitraum noch keine Schritte eingetragen.") : `${barChart({
-        buckets: S.buckets.map((b) => ({ ...b, value: byDay ? b.total : b.days ? b.total / b.days : 0 })),
-        target: steps.target,
-        caption: byDay ? "Schritte je Tag" : "Ø Schritte pro Tag, je Woche",
-        goalText: `Ziel ${fmt(steps.target)} pro Tag`,
-        axis
-      })}
-<div class="tiles three">${tile(fmt(S.now.total), "Gesamt")}${tile(`${S.now.hit} <small>von ${S.now.days}</small>`, "Tage mit Ziel")}${tile(fmt(S.now.best.value), "Bester Tag", numericDate(S.now.best.day))}</div>`));
-    }
-    if (C) {
-      const amount3 = cardio.type === "amount";
-      const target = byDay ? 0 : amount3 ? cardio.target * weekTarget(cardio) : weekTarget(cardio);
-      parts.push(section("Ausdauer", cardio, !C.now.count ? none("In diesem Zeitraum noch keine Einheit eingetragen.") : `${barChart({
-        buckets: C.buckets.map((b) => ({ ...b, value: amount3 ? b.total : b.count })),
-        target,
-        caption: `${amount3 ? esc(cardio.unit) : "Einheiten"} ${span}`,
-        goalText: target ? `Ziel ${fmt(target)} pro Woche` : "",
-        axis
-      })}
-<div class="tiles three">${tile(C.now.count, C.now.count === 1 ? "Einheit" : "Einheiten")}${amount3 ? tile(round(C.now.total / C.now.count), "Ø pro Einheit", esc(cardio.unit)) : ""}${tile(C.now.hr || "–", "Ø Puls", C.now.max ? `Spitze ${C.now.max}` : "")}</div>`));
-    }
-    if (hasIntensity) {
-      parts.push(section("Intensitätsminuten", null, !C.now.intensity ? none("In diesem Zeitraum keine Intensitätsminuten.") : `${intensityBars({
-        buckets: C.buckets.map((b) => ({ ...b, total: b.intensity })),
-        caption: `Intensitätsminuten ${span}`,
-        first: byDay ? "Tag" : "Woche"
-      })}
-<div class="tiles three">${tile(C.now.intensity, "Gesamt")}${tile(C.now.moderate, "Einfach")}${tile(C.now.vigorous, "Intensiv", `× 2 = ${2 * C.now.vigorous}`)}</div>`));
-    }
-    if (K) {
-      const target = byDay ? 0 : weekTarget(strength);
-      const done = K.buckets.filter((b) => !b.current && b.count >= weekTarget(strength)).length;
-      const closed = K.buckets.filter((b) => !b.current).length;
-      parts.push(section("Krafttraining", strength, `${barChart({
-        buckets: K.buckets.map((b) => ({ ...b, value: b.count })),
-        target,
-        caption: `Trainings ${span}`,
-        goalText: target ? `Ziel ${target}× pro Woche` : "",
-        axis
-      })}
-<div class="tiles three">${tile(K.now.count, K.now.count === 1 ? "Training" : "Trainings")}${byDay ? "" : tile(`${done} <small>von ${closed}</small>`, "Wochen mit Ziel", "abgeschlossene")}${tile(K.now.last ? numericDate(K.now.last) : "–", "Zuletzt")}</div>`));
-    }
-    const acts = (app2.garmin?.activities ?? []).filter((a) => activityDay(a) >= range2.from && activityDay(a) <= range2.to);
-    if (acts.length) {
-      parts.push(section("Aktivitäten der Uhr", null, `<div class="card alist">${acts.slice(0, LIST_MAX).map(activityRow).join("")}</div>
-<p class="hint u-inset">${acts.length > LIST_MAX ? `Die ${LIST_MAX} jüngsten von ${acts.length}. ` : ""}Tipp auf eine Aktivität für alle Daten.</p>`));
-    }
-    const body = !cards.length && !parts.length ? '<p class="hint u-pad-m">Das Dashboard zeigt Schritte, Ausdauer und Krafttraining, sobald es dazu eine Gewohnheit gibt. Es erkennt sie an der Garmin-Zuordnung oder am Namen.</p>' : `${cards.length ? `<section class="stack"><h2 class="label u-inset">Auf einen Blick</h2><div class="kgrid">${cards.join("")}</div></section>` : ""}${parts.join("")}`;
-    return `<div class="view">
-<header class="head u-pr"><div class="head-row"><div><p class="date">${shortDate(range2.from)} bis ${shortDate(range2.to)}</p><h1>Dashboard</h1></div></div></header>
-<div class="body gap20 u-gap-m">
-<div class="seg u-mx-s" role="group" aria-label="Zeitraum">${Object.entries(DASH_PERIODS).map(([key, text3]) => `<button data-action="dash-period" data-period="${key}" aria-pressed="${range2.period === key}">${text3}</button>`).join("")}</div>
-${body}
-</div></div>`;
-  }
-
-  // src/core/csv.js
-  function csvCell(value) {
-    let text3 = value === null || value === void 0 ? "" : String(value);
-    if (typeof value === "string" && /^[=+\-@\t\r]/.test(text3)) text3 = `'${text3}`;
-    return /[";\n\r]/.test(text3) ? `"${text3.replace(/"/g, '""')}"` : text3;
-  }
-  function parseCsv(text3) {
-    const rows = [];
-    let row2 = [];
-    let field = "";
-    let quoted = false;
-    const src = text3.replace(/^\uFEFF/, "");
-    for (let i = 0; i < src.length; i++) {
-      const c = src[i];
-      if (quoted) {
-        if (c === '"' && src[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else if (c === '"') quoted = false;
-        else field += c;
-      } else if (c === '"') quoted = true;
-      else if (c === ";") {
-        row2.push(field);
-        field = "";
-      } else if (c === "\n" || c === "\r") {
-        if (c === "\r" && src[i + 1] === "\n") i++;
-        row2.push(field);
-        field = "";
-        rows.push(row2);
-        row2 = [];
-      } else field += c;
-    }
-    if (field !== "" || row2.length) {
-      row2.push(field);
-      rows.push(row2);
-    }
-    return rows;
-  }
-
-  // src/core/diary.js
-  var NUTRIENTS = ["kcal", "protein", "carbs", "fat", "fiber"];
-  var NUTRIENT_NAMES = { kcal: "Kalorien", protein: "Eiweiß", carbs: "Kohlenhydrate", fat: "Fett", fiber: "Ballaststoffe" };
-  var MEASURES = ["g", "ml", "Portion"];
-  var LOW_KCAL = 1200;
-  var MAX_KCAL_100 = 900;
-  var emptyDiary = () => ({ foods: [], entries: [], targets: [] });
-  var fold = (s) => String(s).toLocaleLowerCase("de").replace(/ß/g, "ss").normalize("NFD").replace(/\p{M}/gu, "");
-  var two = (n) => String(n).padStart(2, "0");
-  var timeOf = (date) => `${two(date.getHours())}:${two(date.getMinutes())}`;
-  var isTime = (text3) => /^([01]\d|2[0-3]):[0-5]\d$/.test(text3);
-  var isDay3 = (text3) => typeof text3 === "string" && /^\d{4}-\d{2}-\d{2}$/.test(text3) && addDays(addDays(text3, 1), -1) === text3;
-  function daysBetween(from, to, limit = 366) {
-    const days = [];
-    if (!isDay3(from) || !isDay3(to)) return days;
-    for (let day = from; day <= to && days.length < limit; day = addDays(day, 1)) days.push(day);
-    return days;
-  }
-  function complete(diary) {
-    return {
-      foods: diary.foods.map((f) => f.values.fiber === void 0 ? { ...f, values: { ...f.values, fiber: null } } : f),
-      entries: diary.entries.map((e) => e.fiber === void 0 ? { ...e, fiber: 0, fiberUnknown: true } : e),
-      targets: diary.targets.map((t) => t.fiber === void 0 ? { ...t, fiber: null } : t)
-    };
-  }
-  var tenth = (n) => Math.round(n * 10) / 10;
-  var sizeOf = (q) => q.count * (q.portion?.size ?? 1);
-  function nutrientsFor(food, quantity) {
-    const factor = food.measure === "Portion" ? quantity.count : sizeOf(quantity) / 100;
-    return Object.fromEntries(NUTRIENTS.map((n) => [n, tenth((food.values[n] ?? 0) * factor)]));
-  }
-  var missingValues = (food) => NUTRIENTS.filter((n) => food.values[n] === null);
-  function sum(entries) {
-    return Object.fromEntries(NUTRIENTS.map((n) => [n, tenth(entries.reduce((total, e) => total + e[n], 0))]));
-  }
-  var SMALL_PACK = 250;
-  function usualQuantity(food) {
-    if (food.last) return food.last;
-    if (food.measure === "Portion") return { count: 1 };
-    const portion = food.portions.find((p) => p.name !== "Packung" || p.size <= SMALL_PACK);
-    return portion ? { count: 1, portion } : { count: 100 };
-  }
-  var number = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 1 });
-  var num = (n) => number.format(n);
-  function quantityText(quantity, measure) {
-    const { count, portion } = quantity;
-    if (portion) return `${num(count)} × ${portion.name} (${num(sizeOf(quantity))} ${measure})`;
-    if (measure === "Portion") return count === 1 ? "1 Portion" : `${num(count)} Portionen`;
-    return `${num(count)} ${measure}`;
-  }
-  function entryFor(food, quantity, day, time, id) {
-    return {
-      ...nutrientsFor(food, quantity),
-      id,
-      day,
-      time,
-      name: food.name,
-      food: food.id,
-      measure: food.measure,
-      quantity,
-      ...food.values.fiber === null ? { fiberUnknown: true } : {}
-    };
-  }
-  function foodOf(entry, current) {
-    if (!entry.food || !entry.quantity || !entry.measure) return null;
-    const base = entry.measure === "Portion" ? entry.quantity.count : sizeOf(entry.quantity) / 100;
-    if (!(base > 0)) return null;
-    const values = Object.fromEntries(NUTRIENTS.map((n) => [n, entry[n] / base]));
-    if (entry.fiberUnknown) values.fiber = null;
-    const portions = [...current?.portions ?? []];
-    const used = entry.quantity.portion;
-    if (used && !portions.some((p) => p.name === used.name && p.size === used.size)) portions.push(used);
-    return { brand: "", photo: "", favourite: false, own: false, usedAt: 0, ...current, id: entry.food, name: entry.name, measure: entry.measure, values, portions, last: entry.quantity };
-  }
-  function packSize(text3, measure) {
-    const m = /^(?:ca\.?\s*)?(\d+(?:[.,]\d+)?)\s*(kg|g|gr|gram|l|ml|cl|dl|litre|liter)\b/i.exec(String(text3).trim());
-    if (!m) return null;
-    const factors = { kg: ["g", 1e3], g: ["g", 1], gr: ["g", 1], gram: ["g", 1], l: ["ml", 1e3], litre: ["ml", 1e3], liter: ["ml", 1e3], dl: ["ml", 100], cl: ["ml", 10], ml: ["ml", 1] };
-    const [unit, factor] = factors[m[2].toLowerCase()];
-    const size = Number(m[1].replace(",", ".")) * factor;
-    return unit === measure && size > 0 && size <= 5e3 ? size : null;
-  }
-  function foodFromProduct(product, piece) {
-    const { nutrition } = product;
-    if (!nutrition || typeof nutrition !== "object" || nutrition.kcal === null || nutrition.kcal === void 0) return null;
-    const { per, kcal: kcal2, protein, carbs, fat, fiber } = nutrition;
-    const pack = packSize(product.size ?? "", per);
-    const portions = [];
-    if (piece) portions.push(piece);
-    if (product.serving && product.serving !== pack) portions.push({ name: "Portion", size: product.serving });
-    if (pack) portions.push({ name: "Packung", size: pack });
-    return {
-      id: product.code,
-      name: product.name,
-      brand: product.brand ?? "",
-      photo: product.photo ?? "",
-      measure: per,
-      values: { kcal: kcal2, protein: protein ?? null, carbs: carbs ?? null, fat: fat ?? null, fiber: fiber ?? null },
-      portions,
-      favourite: false,
-      own: false,
-      usedAt: 0
-    };
-  }
-  var FOOD_LISTS = { favoriten: "Favoriten", zuletzt: "Zuletzt", eigene: "Eigene" };
-  function listFoods(diary, list3) {
-    const byName = (a, b) => a.name.localeCompare(b.name, "de");
-    if (list3 === "favoriten") return diary.foods.filter((f) => f.favourite).sort(byName);
-    if (list3 === "eigene") return diary.foods.filter((f) => f.own).sort(byName);
-    return diary.foods.filter((f) => f.usedAt).sort((a, b) => b.usedAt - a.usedAt).slice(0, 40);
-  }
-  function searchFoods(foods, query) {
-    const words2 = fold(query).split(/\s+/).filter(Boolean);
-    if (!words2.length) return [];
-    return foods.filter((f) => words2.every((w) => fold(`${f.name} ${f.brand}`).includes(w))).sort((a, b) => Number(b.favourite) - Number(a.favourite) || b.usedAt - a.usedAt);
-  }
-  var entriesOn = (diary, day) => diary.entries.filter((e) => e.day === day);
-  function mealsOf(entries) {
-    const meals = /* @__PURE__ */ new Map();
-    for (const e of entries) meals.set(e.time, [...meals.get(e.time) ?? [], e]);
-    return [...meals].map(([time, list3]) => ({ time, entries: list3 })).sort((a, b) => a.time.localeCompare(b.time));
-  }
-  function targetOn2(diary, day) {
-    return diary.targets.filter((t) => t.from <= day).sort((a, b) => b.from.localeCompare(a.from))[0] ?? null;
-  }
-  var kcalFromMacros = (t) => t.protein === null || t.carbs === null || t.fat === null ? null : Math.round(t.protein * 4 + t.carbs * 4 + t.fat * 9 + (t.fiber ?? 0) * 2);
-  function copiesFor(entries, days, newId2) {
-    return days.flatMap((day) => entries.map((e) => ({ ...e, id: newId2(), day })));
-  }
-  var laterCopies = (diary, entry) => entry.series ? diary.entries.filter((e) => e.series === entry.series && e.day > entry.day) : [];
-  function average(diary, days, today2) {
-    const wanted = new Set(days.filter((d) => d <= today2));
-    const entries = diary.entries.filter((e) => wanted.has(e.day));
-    const count = new Set(entries.map((e) => e.day)).size;
-    const total = sum(entries);
-    return { days: count, mean: Object.fromEntries(NUTRIENTS.map((n) => [n, count ? total[n] / count : 0])) };
-  }
-  var proposedTime = (day, now) => day === today(now) ? timeOf(now) : "12:00";
-  function rangeDays(from, to, weekdays, weekdayOf) {
-    const [a, b] = from <= to ? [from, to] : [to, from];
-    return daysBetween(a, b).filter((d) => !weekdays?.length || weekdays.includes(weekdayOf(d)));
-  }
-  var text = (v, max) => typeof v === "string" && v.length <= max;
-  var amount = (v, max) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= max;
-  var nullable = (v, max) => v === null || amount(v, max);
-  var validPortion = (p) => p && typeof p === "object" && text(p.name, 40) && p.name.length > 0 && amount(p.size, 5e3) && p.size > 0;
-  var validQuantity = (q) => q && typeof q === "object" && amount(q.count, 1e5) && q.count > 0 && (q.portion === void 0 || validPortion(q.portion));
-  var PHOTO = /^https:\/\/images\.openfoodfacts\.org\//;
-  function cleanFood(f) {
-    if (!f || typeof f !== "object" || !text(f.id, 80) || !f.id || !text(f.name, 120) || !f.name.trim() || !MEASURES.includes(f.measure)) return null;
-    const v = f.values && typeof f.values === "object" ? f.values : {};
-    const max = f.measure === "Portion" ? 5e3 : 950;
-    const grams = f.measure === "Portion" ? 2e3 : 100;
-    const values = { kcal: nullable(v.kcal, max) ? v.kcal : null };
-    for (const n of ["protein", "carbs", "fat", "fiber"]) values[n] = nullable(v[n] ?? null, grams) ? v[n] ?? null : null;
-    const out = {
-      id: f.id,
-      name: f.name,
-      brand: text(f.brand, 80) ? f.brand : "",
-      photo: text(f.photo, 300) && PHOTO.test(f.photo) ? f.photo : "",
-      measure: f.measure,
-      values,
-      portions: Array.isArray(f.portions) ? f.portions.filter(validPortion).slice(0, 8).map((p) => ({ name: p.name, size: p.size })) : [],
-      favourite: f.favourite === true,
-      own: f.own === true,
-      usedAt: amount(f.usedAt, 1e14) ? f.usedAt : 0
-    };
-    if (validQuantity(f.last)) out.last = f.last.portion ? { count: f.last.count, portion: { name: f.last.portion.name, size: f.last.portion.size } } : { count: f.last.count };
-    return out;
-  }
-  function cleanEntry(e) {
-    if (!e || typeof e !== "object" || !text(e.id, 80) || !e.id || !isDay3(e.day) || !isTime(e.time) || !text(e.name, 120)) return null;
-    if (!amount(e.kcal, 2e4) || !["protein", "carbs", "fat", "fiber"].every((n) => amount(e[n], 5e3))) return null;
-    const out = { id: e.id, day: e.day, time: e.time, name: e.name, kcal: e.kcal, protein: e.protein, carbs: e.carbs, fat: e.fat, fiber: e.fiber };
-    if (e.fiberUnknown === true) out.fiberUnknown = true;
-    if (text(e.food, 80) && e.food && MEASURES.includes(e.measure) && validQuantity(e.quantity)) {
-      out.food = e.food;
-      out.measure = e.measure;
-      out.quantity = e.quantity.portion ? { count: e.quantity.count, portion: { name: e.quantity.portion.name, size: e.quantity.portion.size } } : { count: e.quantity.count };
-    }
-    if (text(e.series, 80) && e.series) out.series = e.series;
-    return out;
-  }
-  function cleanTarget(t) {
-    if (!t || typeof t !== "object" || !isDay3(t.from)) return null;
-    const out = { from: t.from, kcal: nullable(t.kcal ?? null, 2e4) ? t.kcal ?? null : null };
-    for (const n of ["protein", "carbs", "fat", "fiber"]) out[n] = nullable(t[n] ?? null, 2e3) ? t[n] ?? null : null;
-    return out;
-  }
-  var unique = (list3, key) => [...new Map(list3.map((i) => [key(i), i])).values()];
-  function normalizeDiary(raw) {
-    const list3 = (v, clean2, key) => unique((Array.isArray(v) ? v : []).map((x) => {
-      try {
-        return clean2(x);
-      } catch {
-        return null;
-      }
-    }).filter(Boolean), key);
-    const pre = raw && typeof raw === "object" ? raw : {};
-    const fixed = { foods: Array.isArray(pre.foods) ? pre.foods.filter((f) => f && typeof f === "object" && f.values && typeof f.values === "object") : [], entries: Array.isArray(pre.entries) ? pre.entries.filter((e) => e && typeof e === "object") : [], targets: Array.isArray(pre.targets) ? pre.targets.filter((t) => t && typeof t === "object") : [] };
-    const done = complete(fixed);
-    return { foods: list3(done.foods, cleanFood, (f) => f.id), entries: list3(done.entries, cleanEntry, (e) => e.id), targets: list3(done.targets, cleanTarget, (t) => t.from) };
-  }
-  function mergeDiary(mine, other) {
-    const add = (own, extra, key) => {
-      const have = new Set(own.map(key));
-      return extra.filter((x) => !have.has(key(x)));
-    };
-    const foods = add(mine.foods, other.foods, (f) => f.id);
-    const entries = add(mine.entries, other.entries, (e) => e.id);
-    const targets = add(mine.targets, other.targets, (t) => t.from);
-    const newest = other.entries.reduce((max, e) => e.day > max ? e.day : max, "");
-    return { diary: { foods: [...mine.foods, ...foods], entries: [...mine.entries, ...entries], targets: [...mine.targets, ...targets] }, added: { foods: foods.length, entries: entries.length, targets: targets.length }, newest };
-  }
-
-  // src/core/training.js
-  var lines = (text3) => String(text3 ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 12).map((l) => l.slice(0, 300));
-  function emptyTraining() {
-    return { custom: [], videos: {}, plans: [], sessions: [], active: null };
-  }
-  function trainingOf(state) {
-    return { ...emptyTraining(), ...state.training ?? {} };
-  }
-  var change = (state, fn) => ({ ...state, training: fn(trainingOf(state)) });
-  function allExercises(state) {
-    return [...LIBRARY, ...trainingOf(state).custom].sort((a, b) => a.name.localeCompare(b.name, "de"));
-  }
-  function exerciseById(state, id) {
-    return LIBRARY.find((e) => e.id === id) ?? trainingOf(state).custom.find((e) => e.id === id) ?? null;
-  }
-  function exerciseName(state, id) {
-    return exerciseById(state, id)?.name ?? "Gelöschte Übung";
-  }
-  var isLink = (url) => /^https:\/\/\S+$/.test(String(url ?? "").trim());
-  function videoLink(state, exercise) {
-    const own = trainingOf(state).videos[exercise.id];
-    if (isLink(own)) return { kind: "own", url: own.trim(), own: true };
-    if (exercise.video) return { kind: "video", url: `https://www.youtube.com/watch?v=${exercise.video.id}`, title: exercise.video.title, own: false };
-    return { kind: "search", own: false, url: `https://www.youtube.com/results?search_query=${encodeURIComponent(`${exercise.name} Kurzhantel Ausführung`)}`, own: false };
-  }
-  function validateExercise(input) {
-    const errors = {};
-    if (!input.builtin) {
-      const name = String(input.name ?? "").trim();
-      if (!name) errors.name = "Gib der Übung einen Namen.";
-      if (name.length > 60) errors.name = "Der Name darf höchstens 60 Zeichen haben.";
-      if (!(input.tags?.length > 0)) errors.tags = "Wähle mindestens einen Körperbereich.";
-    }
-    const video2 = String(input.video ?? "").trim();
-    if (video2 && !isLink(video2)) errors.video = "Der Link muss mit https:// beginnen.";
-    return errors;
-  }
-  function saveExercise(state, input) {
-    return change(state, (t) => {
-      const id = input.id ?? newId();
-      const video2 = String(input.video ?? "").trim();
-      const videos = { ...t.videos };
-      if (video2) videos[id] = video2;
-      else delete videos[id];
-      if (input.builtin) return { ...t, videos };
-      const exercise = { id, name: String(input.name).trim(), tags: TAGS.filter((tag) => input.tags.includes(tag)), how: lines(input.how), tips: lines(input.tips) };
-      const custom = t.custom.some((e) => e.id === id) ? t.custom.map((e) => e.id === id ? exercise : e) : [...t.custom, exercise];
-      return { ...t, custom, videos };
-    });
-  }
-  function removeExercise(state, id) {
-    return change(state, (t) => {
-      const videos = { ...t.videos };
-      delete videos[id];
-      return { ...t, custom: t.custom.filter((e) => e.id !== id), videos };
-    });
-  }
-  function validatePlan(state, input) {
-    const errors = {};
-    if (!String(input.name ?? "").trim()) errors.name = "Gib dem Plan einen Namen.";
-    if (!(input.items?.length > 0)) errors.items = "Füge mindestens eine Übung hinzu.";
-    else if (input.items.some((i) => !exerciseById(state, i.exerciseId))) errors.items = "Wähle bei jeder Zeile eine Übung.";
-    else if (input.items.some((i) => !(Number.isInteger(i.sets) && i.sets >= 1 && i.sets <= 10))) errors.items = "Jede Übung braucht 1 bis 10 Sätze.";
-    return errors;
-  }
-  function savePlan(state, input) {
-    const plan = {
-      id: input.id ?? newId(),
-      name: String(input.name).trim(),
-      habitId: input.habitId ?? "",
-      video: /^[\w-]{11}$/.test(input.video ?? "") ? input.video : "",
-      // YouTube-Video, aus dem der Plan stammt
-      // Die letzte Übung kann nichts mehr an eine nächste binden.
-      items: input.items.map((i, k) => ({ id: i.id ?? newId(), exerciseId: i.exerciseId, sets: i.sets, link: Boolean(i.link) && k < input.items.length - 1 }))
-    };
-    return change(state, (t) => ({ ...t, plans: t.plans.some((p) => p.id === plan.id) ? t.plans.map((p) => p.id === plan.id ? plan : p) : [...t.plans, plan] }));
-  }
-  function removePlan(state, id) {
-    return change(state, (t) => ({ ...t, plans: t.plans.filter((p) => p.id !== id) }));
-  }
-  function planById(state, id) {
-    return trainingOf(state).plans.find((p) => p.id === id) ?? null;
-  }
-  function groupsOf(plan) {
-    const groups = [];
-    let open = null;
-    for (const item of plan.items) {
-      if (open) open.push(item);
-      else groups.push(open = [item]);
-      if (!item.link) open = null;
-    }
-    return groups;
-  }
-  function sequence(plan) {
-    const steps = [];
-    groupsOf(plan).forEach((group, g) => {
-      const rounds = Math.max(...group.map((i) => i.sets));
-      for (let n = 1; n <= rounds; n++) {
-        for (const item of group) {
-          if (n <= item.sets) steps.push({ ex: item.exerciseId, n, g });
-        }
-      }
-    });
-    return steps;
-  }
-  function planTotals(plan) {
-    return { exercises: plan.items.length, sets: plan.items.reduce((sum2, i) => sum2 + i.sets, 0) };
-  }
-  function startSession(state, planId, day, now = Date.now()) {
-    const plan = planById(state, planId);
-    if (!plan || trainingOf(state).active) return state;
-    const sets = sequence(plan).map((s) => ({ ...s, w: null, r: null, note: "", done: false }));
-    return change(state, (t) => ({ ...t, active: { id: newId(), planId, planName: plan.name, day, start: now, end: null, sets } }));
-  }
-  function updateSet(state, index, patch) {
-    return change(state, (t) => !t.active ? t : { ...t, active: { ...t.active, sets: t.active.sets.map((s, i) => i === index ? { ...s, ...patch } : s) } });
-  }
-  function lastValues(state, exerciseId, n) {
-    const sessions = [...trainingOf(state).sessions].sort((a, b) => b.start - a.start);
-    for (const session of sessions) {
-      const mine = session.sets.filter((s) => s.ex === exerciseId && (s.w !== null || s.r !== null));
-      if (!mine.length) continue;
-      const hit = mine.find((s) => s.n === n) ?? mine[mine.length - 1];
-      return { w: hit.w, r: hit.r, note: hit.note ?? "", day: session.day };
-    }
-    return null;
-  }
-  function toggleSet(state, index) {
-    const set = trainingOf(state).active?.sets[index];
-    if (!set) return state;
-    if (set.done) return updateSet(state, index, { done: false });
-    const last = lastValues(state, set.ex, set.n);
-    return updateSet(state, index, { done: true, w: set.w ?? last?.w ?? null, r: set.r ?? last?.r ?? null });
-  }
-  var MAX_SETS = 10;
-  function editActive(state, fn) {
-    const active3 = trainingOf(state).active;
-    if (!active3) return state;
-    const sets = fn(active3.sets);
-    return sets === active3.sets ? state : change(state, (t) => ({ ...t, active: { ...active3, sets } }));
-  }
-  var sameBlock = (ex2, g) => (s) => s.ex === ex2 && s.g === g;
-  function addSessionExercise(state, exerciseId, sets, superset = false) {
-    if (!exerciseById(state, exerciseId)) return state;
-    return editActive(state, (list3) => {
-      const lastGroup = list3.reduce((max, s) => Math.max(max, s.g), -1);
-      const g = superset && lastGroup >= 0 ? lastGroup : lastGroup + 1;
-      if (list3.some(sameBlock(exerciseId, g))) return list3;
-      const count = Math.max(1, Math.min(MAX_SETS, sets));
-      return [...list3, ...Array.from({ length: count }, (_, i) => ({ ex: exerciseId, n: i + 1, g, w: null, r: null, note: "", done: false }))];
-    });
-  }
-  function removeSessionExercise(state, exerciseId, g) {
-    return editActive(state, (list3) => list3.some(sameBlock(exerciseId, g)) ? list3.filter((s) => !sameBlock(exerciseId, g)(s)) : list3);
-  }
-  function removeSessionSet(state, index) {
-    return editActive(state, (list3) => {
-      const gone = list3[index];
-      if (!gone) return list3;
-      return list3.filter((_, i) => i !== index).map((s) => sameBlock(gone.ex, gone.g)(s) && s.n > gone.n ? { ...s, n: s.n - 1 } : s);
-    });
-  }
-  function addSessionSet(state, exerciseId, g) {
-    return editActive(state, (list3) => {
-      const mine = list3.filter(sameBlock(exerciseId, g));
-      if (!mine.length || mine.length >= MAX_SETS) return list3;
-      const at = list3.lastIndexOf(mine[mine.length - 1]) + 1;
-      const fresh = { ex: exerciseId, n: mine.length + 1, g, w: null, r: null, note: "", done: false };
-      return [...list3.slice(0, at), fresh, ...list3.slice(at)];
-    });
-  }
-  function itemsFromSession(session) {
-    const blocks = [];
-    for (const s of session.sets) {
-      const block = blocks.find((b) => b.exerciseId === s.ex && b.g === s.g);
-      if (block) block.sets += 1;
-      else blocks.push({ exerciseId: s.ex, g: s.g, sets: 1 });
-    }
-    blocks.sort((a, b) => a.g - b.g);
-    return blocks.map((b, i) => ({ exerciseId: b.exerciseId, sets: b.sets, link: blocks[i + 1]?.g === b.g }));
-  }
-  function sessionChanges(state) {
-    const session = trainingOf(state).active;
-    const none2 = { changed: false, added: [], removed: [], resized: [] };
-    if (!session) return none2;
-    const plan = planById(state, session.planId);
-    if (!plan) return none2;
-    const now = itemsFromSession(session);
-    const left = [...plan.items];
-    const added = [];
-    const resized = [];
-    for (const item of now) {
-      const at = left.findIndex((p) => p.exerciseId === item.exerciseId);
-      if (at < 0) {
-        added.push({ exerciseId: item.exerciseId, sets: item.sets });
-        continue;
-      }
-      const [was] = left.splice(at, 1);
-      if (was.sets !== item.sets) resized.push({ exerciseId: item.exerciseId, from: was.sets, to: item.sets });
-    }
-    const removed = left.map((p) => ({ exerciseId: p.exerciseId, sets: p.sets }));
-    return { changed: added.length + removed.length + resized.length > 0, added, removed, resized };
-  }
-  function finishSession(state, now = Date.now(), plan = { mode: "once" }) {
-    const active3 = trainingOf(state).active;
-    if (!active3) return state;
-    const source = planById(state, active3.planId);
-    const items = itemsFromSession(active3);
-    let next = change(state, (t) => {
-      const sets = t.active.sets.filter((s) => s.done || s.w !== null || s.r !== null).map((s) => ({ ...s, done: true }));
-      return { ...t, active: null, sessions: [...t.sessions, { ...t.active, sets, end: now }] };
-    });
-    if (!items.length) return next;
-    if (plan.mode === "update" && source) next = savePlan(next, { ...source, items });
-    if (plan.mode === "new") next = savePlan(next, { name: String(plan.name ?? "").trim() || `${active3.planName} (neu)`, habitId: source?.habitId ?? "", video: "", items });
-    return next;
-  }
-  function cancelSession(state) {
-    return change(state, (t) => ({ ...t, active: null }));
-  }
-  function removeSession(state, id) {
-    return change(state, (t) => ({ ...t, sessions: t.sessions.filter((s) => s.id !== id) }));
-  }
-  function sessionSummary(session, now = Date.now()) {
-    const done = session.sets.filter((s) => s.done);
-    return {
-      sets: done.length,
-      total: session.sets.length,
-      volume: done.reduce((sum2, s) => sum2 + (s.w ?? 0) * (s.r ?? 0), 0),
-      minutes: Math.max(0, Math.round(((session.end ?? now) - session.start) / 6e4))
-    };
-  }
-  function lastSessionOf(state, planId) {
-    return trainingOf(state).sessions.filter((s) => s.planId === planId).sort((a, b) => b.start - a.start)[0] ?? null;
-  }
-  function clock2(ms) {
-    const s = Math.max(0, Math.floor(ms / 1e3));
-    const two2 = (n) => String(n).padStart(2, "0");
-    const h = Math.floor(s / 3600);
-    return h ? `${h}:${two2(Math.floor(s % 3600 / 60))}:${two2(s % 60)}` : `${Math.floor(s / 60)}:${two2(s % 60)}`;
-  }
-
-  // src/core/backup.js
-  var CSV_COLUMNS = ["Bereich", "Datum", "Gewohnheit", "Wert", "Einheit", "Ziel", "Rhythmus", "Notiz", "Plan", "Übung", "Satz", "Gewicht (kg)", "Wiederholungen", "Dauer (min)", "Bis", "Auswahl", "Daten"];
-  var number2 = (n) => typeof n === "number" && Number.isFinite(n) ? String(n).replace(".", ",") : "";
-  function exportRows(state, diary = null) {
-    const rows = [];
-    const add = (row2) => rows.push(CSV_COLUMNS.map((column) => row2[column] ?? ""));
-    const habits = [...state.habits].sort((a, b) => (a.pos ?? 0) - (b.pos ?? 0));
-    for (const h of habits) {
-      add({ Bereich: "Gewohnheit", Datum: h.createdAt, Gewohnheit: h.name, Einheit: h.unit, Ziel: number2(h.target), Rhythmus: scheduleText(h.schedule), Notiz: h.paused ? "pausiert" : "", Auswahl: h.choice ? `${h.choice.label}: ${h.choice.options.join(", ")}` : "" });
-    }
-    for (const h of habits) {
-      for (const day of Object.keys(state.entries[h.id] ?? {}).sort()) {
-        const entry = state.entries[h.id][day];
-        add({ Bereich: "Eintrag", Datum: day, Gewohnheit: h.name, Wert: number2(entry.v), Einheit: h.unit, Notiz: entry.n, Auswahl: entry.c });
-      }
-    }
-    for (const h of habits) {
-      for (const s of [...h.sprints ?? []].sort((a, b) => a.start.localeCompare(b.start))) {
-        const schedule = sprintSchedule(s);
-        add({ Bereich: "Sprint", Datum: s.start, Gewohnheit: h.name, Wert: number2(s.days), Einheit: "Tage", Ziel: number2(s.target), Rhythmus: schedule ? scheduleText(schedule) : scheduleText(h.schedule), Notiz: s.endedAt ? "vorzeitig beendet" : "", Bis: s.endedAt ?? sprintEnd(s) });
-      }
-    }
-    const training2 = trainingOf(state);
-    for (const plan of training2.plans) {
-      plan.items.forEach((item, i) => {
-        const inSuperset = item.link || plan.items[i - 1]?.link;
-        add({ Bereich: "Plan", Plan: plan.name, Übung: exerciseName(state, item.exerciseId), Satz: number2(item.sets), Notiz: inSuperset ? "Supersatz" : "" });
-      });
-    }
-    for (const session of [...training2.sessions].sort((a, b) => a.start - b.start)) {
-      add({ Bereich: "Training", Datum: session.day, Plan: session.planName, Satz: number2(session.sets.length), "Dauer (min)": number2(Math.max(0, Math.round((session.end - session.start) / 6e4))) });
-      for (const set of session.sets) {
-        add({ Bereich: "Satz", Datum: session.day, Plan: session.planName, Übung: exerciseName(state, set.ex), Satz: number2(set.n), "Gewicht (kg)": number2(set.w), Wiederholungen: number2(set.r), Notiz: set.note });
-      }
-    }
-    if (diary) {
-      const grams = (e) => `E ${number2(e.protein)} · K ${number2(e.carbs)} · F ${number2(e.fat)} · B ${e.fiberUnknown ? "unbekannt" : number2(e.fiber)}`;
-      for (const t of [...diary.targets].sort((x, y) => x.from.localeCompare(y.from))) add({ Bereich: "Kalorienziel", Datum: t.from, Wert: number2(t.kcal), Einheit: "kcal", Notiz: `Eiweiß ${number2(t.protein)} · Kohlenhydrate ${number2(t.carbs)} · Fett ${number2(t.fat)} · Ballaststoffe ${number2(t.fiber)}` });
-      for (const e of [...diary.entries].sort((x, y) => (x.day + x.time).localeCompare(y.day + y.time))) add({ Bereich: "Kalorien", Datum: e.day, Gewohnheit: e.name, Wert: number2(e.kcal), Einheit: "kcal", Notiz: `${e.time} · ${grams(e)}` });
-    }
-    return rows;
-  }
-  var CHUNK = 3e4;
-  var MARK = "B64:";
-  function toBase64(text3) {
-    let binary = "";
-    for (const byte of new TextEncoder().encode(text3)) binary += String.fromCharCode(byte);
-    return btoa(binary);
-  }
-  function fromBase64(code) {
-    return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(code), (c) => c.charCodeAt(0)));
-  }
-  function backupRows(state, now, diary) {
-    const code = toBase64(JSON.stringify({ app: "habit-tracker", exportedAt: now, state, ...diary ? { diary } : {} }));
-    const parts = [];
-    for (let i = 0; i < code.length; i += CHUNK) parts.push(code.slice(i, i + CHUNK));
-    return parts.map((part, i) => CSV_COLUMNS.map((column) => ({ Bereich: "Sicherung", Wert: String(i + 1), Ziel: String(parts.length), Notiz: i === 0 ? "Nicht ändern: Diese Zeilen braucht die App zum Wiederherstellen." : "", Daten: MARK + part })[column] ?? ""));
-  }
-  function exportCsv(state, now = Date.now(), diary = null) {
-    return `\uFEFF${[CSV_COLUMNS, ...exportRows(state, diary), ...backupRows(state, now, diary)].map((row2) => row2.map(csvCell).join(";")).join("\r\n")}\r
-`;
-  }
-  function parseBackup(text3) {
-    const fail2 = (error) => ({ error });
-    if (typeof text3 !== "string" || text3.length > 2e7) return fail2("Die Datei ist zu groß oder nicht lesbar.");
-    const rows = parseCsv(text3);
-    const head = rows[0] ?? [];
-    const at = (name) => head.indexOf(name);
-    if (at("Bereich") < 0 || at("Daten") < 0) return fail2("Das ist keine Sicherung aus dieser App.");
-    const parts = rows.filter((r) => r[at("Bereich")] === "Sicherung").sort((a, b) => Number(a[at("Wert")]) - Number(b[at("Wert")]));
-    if (!parts.length) return fail2("In der Datei fehlt der Teil zum Wiederherstellen. Nimm die Datei so, wie die App sie exportiert hat.");
-    if (parts.length !== Number(parts[0][at("Ziel")]) || parts.some((r) => !String(r[at("Daten")]).startsWith(MARK))) return fail2("Die Sicherung ist unvollständig oder wurde verändert.");
-    let payload;
-    try {
-      payload = JSON.parse(fromBase64(parts.map((r) => r[at("Daten")].slice(MARK.length)).join("")));
-    } catch {
-      return fail2("Die Sicherung ist beschädigt und lässt sich nicht lesen.");
-    }
-    if (payload?.app !== "habit-tracker" || !Array.isArray(payload.state?.habits)) return fail2("Das ist keine Sicherung aus dieser App.");
-    const state = normalize(payload.state);
-    const counts = {
-      habits: state.habits.length,
-      entries: Object.values(state.entries).reduce((sum2, days) => sum2 + Object.keys(days).length, 0),
-      plans: state.training.plans.length,
-      sessions: state.training.sessions.length
-    };
-    const diary = payload.diary && typeof payload.diary === "object" ? normalizeDiary(payload.diary) : null;
-    if (diary) Object.assign(counts, { foods: diary.foods.length, meals: diary.entries.length });
-    return { state, diary, exportedAt: typeof payload.exportedAt === "number" ? payload.exportedAt : null, counts };
-  }
-  var exportFilename = (day) => `habit-tracker-sicherung-${day}.csv`;
-
   // src/ui/garmin-view.js
   var number3 = (n) => n.toLocaleString("de-DE");
   function previewBlock(preview) {
@@ -2435,7 +1966,7 @@ ${body}
     const error = g.error ? `<p class="error" id="garmin-error" role="alert">${esc(g.error)}</p>` : "";
     const showButton = `<button type="button" class="textbtn" data-action="garmin-show" aria-pressed="${g.show}">${g.show ? "Schlüssel verbergen" : "Schlüssel anzeigen"}</button>`;
     if (!g.connected) {
-      return `<div class="stack"><h2 class="label">Garmin</h2>
+      return `<div class="stack"><h2 class="label">Verbindung</h2>
 <div class="field"><label for="garmin-key">Persönlicher API-Schlüssel</label>
 ${g.show ? `<textarea class="input keybox" id="garmin-key" rows="9" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="4000">${esc(g.draft)}</textarea>` : `<input class="input" id="garmin-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="4000" value="${esc(g.draft)}">`}
 ${showButton}</div>
@@ -2447,7 +1978,7 @@ ${error}
 <p class="hint u-inset">Den Schlüssel erzeugst du in Garmin Connect im Browser. Er bleibt auf diesem Gerät und steht nicht in der Datensicherung. Die App liest damit nur, sie ändert bei Garmin nichts.</p></div>`;
     }
     const when = g.last ? new Date(g.last).toLocaleString("de-DE", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "noch nie";
-    return `<div class="stack"><h2 class="label">Garmin</h2>
+    return `<div class="stack"><h2 class="label">Verbindung</h2>
 <div class="card lines"><div><p class="u-nowrap">Verbunden</p><p class="hint u-right">Zuletzt abgeglichen: ${when}</p></div>${g.relay ? `<div><p class="u-nowrap">Über</p><p class="hint u-right keyline">${esc(g.relay.replace("https://", ""))}</p></div>` : ""}</div>
 ${g.show ? `<p class="keytext">${esc(g.shownKey)}</p>` : ""}
 ${showButton}
@@ -2547,9 +2078,9 @@ Schnittlauch|salat|P|30|0.7|1.6|3.6|4|kräuter`
   };
   var NAMES = { Brot: "Scheibe", Knoblauch: "Zehe" };
   var pieceOf = (name) => PIECES[name] ? { name: NAMES[name] ?? "Stück", size: PIECES[name] } : void 0;
-  var CATALOGUE = Object.entries(DATA).flatMap(([group, text3]) => text3.split("\n").map((line) => {
+  var CATALOGUE = Object.entries(DATA).flatMap(([group2, text3]) => text3.split("\n").map((line) => {
     const [name, , , kcal2, fat, carbs, protein, fiber, words2] = line.split("|");
-    return { code: `frei:${fold(name)}`, name, group, search: fold(`${name} ${words2}`), nutrition: { per: "g", kcal: +kcal2, fat: +fat, carbs: +carbs, protein: +protein, fiber: +fiber } };
+    return { code: `frei:${fold(name)}`, name, group: group2, search: fold(`${name} ${words2}`), nutrition: { per: "g", kcal: +kcal2, fat: +fat, carbs: +carbs, protein: +protein, fiber: +fiber } };
   }));
   function searchCatalogue(query) {
     const words2 = fold(query).split(/\s+/).filter(Boolean);
@@ -2566,13 +2097,15 @@ Schnittlauch|salat|P|30|0.7|1.6|3.6|4|kräuter`
   var SHORT = { protein: "E", carbs: "K", fat: "F", fiber: "B" };
   var HOLD_HINT = "Halte ein Lebensmittel gedrückt, um mehrere auszuwählen und zu kopieren.";
   var macroLine = (v) => MACROS.map((n) => `${SHORT[n]} ${gram(v[n])}`).join(" · ");
-  var photo = (food) => food.photo ? `<img class="kphoto" src="${esc(food.photo)}" alt="" loading="lazy" width="40" height="40" referrerpolicy="no-referrer">` : "";
+  var photo = (food2) => food2.photo ? `<img class="kphoto" src="${esc(food2.photo)}" alt="" loading="lazy" width="40" height="40" referrerpolicy="no-referrer">` : "";
 
   // src/ui/kalorien.js
+  var VIEWS = [["tag", "Tag"], ["monat", "Monat"], ["ziele", "Ziele"]];
+  var viewSeg = (now) => `<div class="seg u-mx-s" role="group" aria-label="Ansicht">${VIEWS.map(([key, text3]) => `<button data-action="kcal-view" data-view="${key}" aria-pressed="${now === key}">${text3}</button>`).join("")}</div>`;
   function summary(diary, day, today2) {
     const entries = entriesOn(diary, day);
     const total = sum(entries);
-    const target = targetOn2(diary, day);
+    const target = targetOn(diary, day);
     const goal = target?.kcal ?? null;
     const eaten = Math.round(total.kcal);
     const rest = goal === null ? "" : eaten <= goal ? `Rest ${kcal(goal - eaten)}` : `${kcal(eaten - goal)} über dem Ziel`;
@@ -2629,12 +2162,13 @@ Schnittlauch|salat|P|30|0.7|1.6|3.6|4|kräuter`
     const state = day === app2.today ? "Heute" : day > app2.today ? "Geplant" : "";
     return `<div class="view kview">
 <header class="head"><p class="date">${longDate(day)}${state ? ` · ${state}` : ""}</p>
-<div class="head-row"><h1>Kalorien</h1><div class="knav"><button data-action="kcal-day" data-step="-1" aria-label="Tag zurück">${icon.left()}</button>${day === app2.today ? "" : '<button class="ktoday" data-action="kcal-today">Heute</button>'}<button data-action="kcal-day" data-step="1" aria-label="Tag vor">${icon.right(20)}</button></div></div></header>
+<div class="head-row"><h1>Essen</h1><div class="knav"><button data-action="kcal-day" data-step="-1" aria-label="Tag zurück">${icon.left()}</button>${day === app2.today ? "" : '<button class="ktoday" data-action="kcal-today">Heute</button>'}<button data-action="kcal-day" data-step="1" aria-label="Tag vor">${icon.right(20)}</button></div></div></header>
 <div class="body gap20 u-gap-m">
-<div class="seg u-mx-s"><button data-action="kcal-view" data-view="tag" aria-pressed="true">Tag</button><button data-action="kcal-view" data-view="monat" aria-pressed="false">Monat</button></div>
+${viewSeg("tag")}
 ${k.note ? `<p class="hint u-inset" role="status">${esc(k.note)}</p>` : ""}
+${k.persistent ? "" : '<p class="hint u-inset">In dieser Fassung lässt sich das Tagebuch nicht dauerhaft speichern. Es gilt, solange die Seite offen ist.</p>'}
 ${summary(diary, day, app2.today)}
-<div class="krowbtns"><button class="primary" data-action="kcal-add" data-time="">${icon.plus()}Eintragen</button><button class="secondary" data-action="kcal-target">Ziele</button></div>
+<button class="primary ico" data-action="kcal-add" data-time="">${icon.plus()}Eintragen</button>
 ${k.select ? "" : favourites(diary)}
 ${timeline(diary, day, k.select?.where === "tag" ? k.select : null)}
 <p class="hint u-inset">${HOLD_HINT}</p>
@@ -2648,86 +2182,164 @@ ${timeline(diary, day, k.select?.where === "tag" ? k.select : null)}
     const cells = days.map((d) => {
       if (!d) return '<div class="kcell empty"></div>';
       const value = byDay.get(d);
-      const goal = targetOn2(diary, d)?.kcal ?? null;
+      const goal = targetOn(diary, d)?.kcal ?? null;
       const share = value !== void 0 && goal ? `${Math.round(value / goal * 100)} %` : "";
       const label = `${longDate(d)}: ${value === void 0 ? "nichts eingetragen" : `${kcal(value)} Kalorien${share ? `, ${share} vom Ziel` : ""}${d > app2.today ? ", geplant" : ""}`}`;
       return `<button class="kcell${d === app2.today ? " today" : ""}${d > app2.today ? " planned" : ""}${value === void 0 ? "" : " has"}" data-action="kcal-open-day" data-day="${d}" aria-label="${label}"><span class="kd">${dayOfMonth(d)}</span><b class="num">${value === void 0 ? "" : kcal(value)}</b><small class="num">${share}</small></button>`;
     }).join("");
     const real = days.filter(Boolean);
     const avg = average(diary, real, app2.today);
-    const target = targetOn2(diary, real[real.length - 1] < app2.today ? real[real.length - 1] : app2.today);
-    const row2 = (n) => `<div><p>${NUTRIENT_NAMES[n]}</p><p class="num">${n === "kcal" ? `${kcal(avg.mean[n])} kcal` : `${gram(avg.mean[n])} g`}${target?.[n] ? `<small> · Ziel ${n === "kcal" ? kcal(target[n]) : gram(target[n])}</small>` : ""}</p></div>`;
-    const average2 = avg.days ? `<div class="stack"><h2 class="label">Durchschnitt je Tag</h2><div class="card lines">${NUTRIENTS.map(row2).join("")}</div><p class="hint u-inset">Aus ${avg.days} ${avg.days === 1 ? "Tag" : "Tagen"} mit Einträgen. Geplante Tage sind blasser und zählen nicht mit.</p></div>` : '<p class="hint u-inset">In diesem Monat ist noch nichts eingetragen.</p>';
+    const target = targetOn(diary, real[real.length - 1] < app2.today ? real[real.length - 1] : app2.today);
+    const row3 = (n) => `<div><p>${NUTRIENT_NAMES[n]}</p><p class="num">${n === "kcal" ? `${kcal(avg.mean[n])} kcal` : `${gram(avg.mean[n])} g`}${target?.[n] ? `<small> · Ziel ${n === "kcal" ? kcal(target[n]) : gram(target[n])}</small>` : ""}</p></div>`;
+    const average2 = avg.days ? `<div class="stack"><h2 class="label">Durchschnitt je Tag</h2><div class="card lines">${NUTRIENTS.map(row3).join("")}</div><p class="hint u-inset">Aus ${avg.days} ${avg.days === 1 ? "Tag" : "Tagen"} mit Einträgen. Geplante Tage sind blasser und zählen nicht mit.</p></div>` : '<p class="hint u-inset">In diesem Monat ist noch nichts eingetragen.</p>';
     return `<div class="view kview">
 <header class="head"><p class="date">Kalorien je Tag</p>
 <div class="head-row"><h1>${monthLabel(k.month)}</h1><div class="knav"><button data-action="kcal-month" data-step="-1" aria-label="Monat zurück">${icon.left()}</button><button data-action="kcal-month" data-step="1" aria-label="Monat vor">${icon.right(20)}</button></div></div></header>
 <div class="body gap20 u-gap-m">
-<div class="seg u-mx-s"><button data-action="kcal-view" data-view="tag" aria-pressed="false">Tag</button><button data-action="kcal-view" data-view="monat" aria-pressed="true">Monat</button></div>
+${viewSeg("monat")}
 <div class="card kmonth"><div class="kwd" aria-hidden="true">${WD_SHORT.map((w) => `<span>${w}</span>`).join("")}</div><div class="kgrid7">${cells}</div></div>
 <p class="hint u-inset">Zahl: Kalorien. Darunter: Anteil am Ziel. Tipp auf einen Tag, um ihn zu öffnen.</p>
 ${average2}
 </div></div>`;
   }
+  function targetView(app2, k) {
+    const { diary } = k.store;
+    const t = targetOn(diary, app2.today);
+    const today2 = sum(entriesOn(diary, app2.today));
+    const row3 = (n) => {
+      const goal = t?.[n] ?? null;
+      const unit = n === "kcal" ? "kcal" : "g";
+      const show = (x) => n === "kcal" ? kcal(x) : gram(x);
+      return `<div><p>${NUTRIENT_NAMES[n]}</p><p class="num">${goal === null ? "<small>kein Ziel</small>" : `${show(goal)} ${unit}`}<small> · heute ${show(today2[n])}</small></p></div>`;
+    };
+    const later = diary.targets.filter((x) => x.from > app2.today).sort((a, b) => a.from.localeCompare(b.from))[0];
+    return `<div class="view kview">
+<header class="head"><p class="date">${t ? `Gilt seit ${longDate(t.from)}` : "Noch kein Ziel gesetzt"}</p><div class="head-row"><h1>Essen</h1></div></header>
+<div class="body gap20 u-gap-m">
+${viewSeg("ziele")}
+<div class="stack"><h2 class="label">Ziele je Tag</h2><div class="card lines">${NUTRIENTS.map(row3).join("")}</div>
+<p class="hint u-inset">Kalorien, Kohlenhydrate und Fett sind Obergrenzen. Eiweiß und Ballaststoffe sind Mindestmengen.${later ? ` Ab ${longDate(later.from)} gilt ein neues Ziel.` : ""}</p></div>
+<button class="primary" data-action="kcal-target">${t ? "Ziele ändern" : "Ziele festlegen"}</button>
+<p class="hint u-inset">Ein geändertes Ziel gilt ab heute. Frühere Tage behalten das Ziel, das damals galt.</p>
+</div></div>`;
+  }
   function kalorienView(app2) {
     const k = app2.kcal;
-    if (!k.ready) return '<div class="view"><header class="head"><h1>Kalorien</h1></header><div class="body"><p class="hint u-inset">Lade das Tagebuch …</p></div></div>';
-    return k.view === "monat" ? monthView(app2, k) : dayView(app2, k);
+    if (!k.ready) return '<div class="view"><header class="head"><h1>Essen</h1></header><div class="body"><p class="hint u-inset">Lade das Tagebuch …</p></div></div>';
+    return k.view === "monat" ? monthView(app2, k) : k.view === "ziele" ? targetView(app2, k) : dayView(app2, k);
   }
-  function kalorienSettings(app2) {
+  function foodCard(app2, day) {
+    const k = app2.kcal;
+    if (!k?.ready) return "";
+    const { diary } = k.store;
+    const total = sum(entriesOn(diary, day));
+    const t = targetOn(diary, day);
+    const eaten = Math.round(total.kcal);
+    const rest = !t?.kcal ? "" : eaten <= t.kcal ? `Rest ${kcal(t.kcal - eaten)}` : `${kcal(eaten - t.kcal)} über dem Ziel`;
+    const part = (n) => `${NUTRIENT_NAMES[n]} ${gram(total[n])}${t?.[n] ? ` von ${gram(t[n])}` : ""} g`;
+    const favs = listFoods(diary, "favoriten").sort((a, b) => b.usedAt - a.usedAt).slice(0, 2).map((f) => {
+      const q = usualQuantity(f);
+      return `<button class="kchip" data-action="kcal-fav-add" data-id="${esc(f.id)}" data-day="${day}" aria-label="${esc(f.name)} mit ${esc(quantityText(q, f.measure))} eintragen">${icon.plus(16)}<span><b>${esc(f.name)}</b><small class="num">${kcal(nutrientsFor(f, q).kcal)} kcal</small></span></button>`;
+    }).join("");
+    return `<section class="stack"><div class="dash-head"><h2 class="label">Essen</h2><button class="textbtn" data-action="essen-day" data-day="${day}">Tagebuch</button></div>
+<div class="card fcard"><div class="ktop"><p class="kbig"><b class="num">${kcal(total.kcal)}</b><span>kcal ${day > app2.today ? "geplant" : "gegessen"}</span></p><p class="kgoal num">${t?.kcal ? `Ziel ${kcal(t.kcal)}<br>${rest}` : "Kein Ziel gesetzt"}</p></div>
+${t?.kcal ? `<div class="track" aria-hidden="true"><div style="width:${Math.min(100, Math.round(total.kcal / t.kcal * 100))}%"></div></div>` : ""}
+<p class="hint num">${part("protein")} · ${part("fiber")}</p>
+${favs ? `<div class="kchiprow two">${favs}</div>` : ""}
+<button class="secondary" data-action="plus-food" data-day="${day}">${icon.plus()}Essen eintragen</button></div></section>`;
+  }
+  function diaryFacts(app2) {
     const k = app2.kcal;
     if (!k) return "";
-    const count = k.ready ? k.store.diary.entries.length : 0;
-    return `<div class="stack"><h2 class="label">Kalorien</h2>
-<div class="card lines"><div><p>Einträge im Tagebuch</p><p class="num">${count.toLocaleString("de-DE")}</p></div><div><p>Eingebaute Lebensmittel</p><p class="num">${CATALOGUE.length}</p></div></div>
-${k.persistent ? "" : '<p class="hint u-inset">Das Tagebuch lässt sich in dieser Fassung nicht dauerhaft speichern. Es gilt, solange die Seite offen ist.</p>'}
-<button class="secondary" data-action="kcal-import"${k.importing ? " disabled" : ""}>${k.importing ? "Übernehme …" : "Aus der Vorrats-App übernehmen"}</button>
-<p class="hint u-inset" role="status">${esc(k.importNote || "Einmalig: Favoriten, eigene Lebensmittel, Ziele und Einträge aus der Vorrats-App auf diesem Gerät. Dort wird nichts verändert.")}</p>
+    const diary = k.ready ? k.store.diary : emptyDiary();
+    return `<div class="card lines"><div><p>Einträge im Tagebuch</p><p class="num">${diary.entries.length.toLocaleString("de-DE")}</p></div><div><p>Eigene Lebensmittel und Favoriten</p><p class="num">${diary.foods.length.toLocaleString("de-DE")}</p></div></div>
+${k.persistent ? "" : '<p class="hint u-inset">Das Tagebuch lässt sich in dieser Fassung nicht dauerhaft speichern. Es gilt, solange die Seite offen ist.</p>'}`;
+  }
+  function vorratBlock(app2) {
+    const k = app2.kcal;
+    return `<div class="stack"><button class="secondary" data-action="kcal-import"${k.importing ? " disabled" : ""}>${k.importing ? "Übernehme …" : "Aus der Vorrats-App übernehmen"}</button>
+<p class="hint u-inset" role="status">${esc(k.importNote || "Einmalig: Favoriten, eigene Lebensmittel, Ziele und Einträge aus der Vorrats-App auf diesem Gerät. Dort wird nichts verändert.")}</p></div>`;
+  }
+  function productBlock(app2) {
+    return `<div class="stack"><div class="card lines"><div><p>Eingebaute Lebensmittel</p><p class="num">${CATALOGUE.length}</p></div><div><p>Suche in der Produktdatenbank</p><p class="hint u-right">${app2.kcal.online ? "Verfügbar" : "In dieser Fassung nicht verfügbar"}</p></div></div>
+<p class="hint u-inset">Die App fragt die Produktdatenbank nur, wenn du einen Strichcode scannst oder auf „In der Produktdatenbank suchen“ tippst. Dabei geht nur der Code oder dein Suchwort dorthin.</p>
 <p class="hint u-inset">Produktdaten: <a href="https://world.openfoodfacts.org" target="_blank" rel="noopener noreferrer">Open Food Facts</a>, eine freie Datenbank von Freiwilligen. Daten unter der <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener noreferrer">Open Database License</a>, Fotos unter <a href="https://creativecommons.org/licenses/by-sa/3.0/deed.de" target="_blank" rel="noopener noreferrer">CC BY-SA</a>. Die Angaben können Fehler enthalten. Bei Allergien gilt, was auf der Packung steht. Die Werte für Obst, Gemüse und Frisches sind gerundete Richtwerte.</p></div>`;
   }
 
   // src/ui/einstellungen.js
-  function einstellungen(app2) {
-    const theme = app2.data.settings.theme;
-    const option = (value, label) => `<button data-action="theme" data-theme="${value}" aria-pressed="${theme === value}">${label}</button>`;
+  var row = (sub, title, status) => `<button class="srow" data-action="go" data-route="einstellungen" data-sub="${sub}"><span>${title}</span><span class="sstat">${status}</span>${icon.right()}</button>`;
+  var group = (title, rows) => `<div class="stack"><h2 class="label">${title}</h2><div class="card">${rows}</div></div>`;
+  var page = (title, sub, body) => `<div class="view">
+<header class="head u-head-top"><button class="backbtn" data-action="go" data-route="einstellungen">${icon.left()}Einstellungen</button><h1>${title}</h1>${sub ? `<p class="date plain">${sub}</p>` : ""}</header>
+<div class="body u-gap-l">${body}</div></div>`;
+  function builtText(time) {
+    return time ? new Date(time).toLocaleString("de-DE", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+  }
+  function habitsPage(app2) {
+    const active3 = app2.data.habits.filter((h) => !h.paused);
     const paused = app2.data.habits.filter((h) => h.paused);
-    const pausedBlock = !paused.length ? "" : `<div class="stack"><h2 class="label">Pausiert</h2><div class="card lines">${paused.map((h) => `<div><p>${esc(h.name)}</p><button class="textbtn u-tap-flush" data-action="resume" data-id="${h.id}">Fortsetzen</button></div>`).join("")}</div></div>`;
+    const line = (h) => `<button class="srow" data-action="edit" data-id="${h.id}"><span>${esc(h.name)}</span><span class="sstat">${esc(scheduleLabel(h))}${h.type === "amount" ? ` · ${esc(String(h.target))} ${esc(h.unit)}` : ""}</span>${icon.right()}</button>`;
+    return page("Gewohnheiten", "Rhythmus und Ziel je Gewohnheit", `${active3.length ? `<div class="card">${active3.map(line).join("")}</div>` : '<p class="hint u-inset">Noch keine Gewohnheit angelegt.</p>'}
+<button class="secondary" data-action="new">${icon.plus()}Neue Gewohnheit</button>
+<p class="hint u-inset">Tipp auf eine Gewohnheit, um Name, Rhythmus und Ziel zu ändern. Sprints startest du auf der Seite der Gewohnheit.</p>
+${paused.length ? `<div class="stack"><h2 class="label">Pausiert</h2><div class="card lines">${paused.map((h) => `<div><p>${esc(h.name)}</p><button class="textbtn u-tap-flush" data-action="resume" data-id="${h.id}">Fortsetzen</button></div>`).join("")}</div></div>` : ""}`);
+  }
+  function whereText(app2) {
     const mode = app2.sync.mode;
-    const where = mode === "db" ? "Datenbank deines Claude-Kontos" : mode === "connecting" || mode === "slow" ? "Verbinde mit der Datenbank …" : app2.persistent ? "Nur auf diesem Gerät, in diesem Browser" : "Dieser Browser lässt kein Speichern zu";
+    return mode === "db" ? "Datenbank deines Claude-Kontos" : mode === "connecting" || mode === "slow" ? "Verbinde mit der Datenbank …" : app2.persistent ? "Nur auf diesem Gerät, in diesem Browser" : "Dieser Browser lässt kein Speichern zu";
+  }
+  function backupPage(app2) {
+    const mode = app2.sync.mode;
     const note = mode === "db" ? "Deine Gewohnheiten und Einträge liegen privat in der Datenbank dieser App. Du siehst sie auf jedem Gerät, auf dem du mit deinem Claude-Konto angemeldet bist." : mode === "connecting" || mode === "slow" ? "Bis die Datenbank antwortet, siehst du den Stand dieses Geräts." : app2.persistent ? "Die Datenbank ist in dieser Ansicht nicht verfügbar. Deine Einträge liegen deshalb nur in diesem Browser." : "Deine Einträge bleiben nur, solange diese Seite offen ist.";
+    return page("Sicherung", "Exportieren, teilen, wiederherstellen", `<div class="stack"><div class="card lines"><div><p class="u-nowrap">Speicherort</p><p class="hint u-right">${whereText(app2)}</p></div></div>
+<p class="hint u-inset">${note}</p></div>
+<div class="stack"><button class="secondary" data-action="export">Sicherung als CSV exportieren</button>
+<p class="hint u-inset">Eine Datei mit allen Gewohnheiten, Einträgen, Notizen, Sprints, Plänen, Trainings und dem Tagebuch zum Essen. Sie lässt sich in Excel öffnen.</p>
+${app2.canShare ? `<button class="secondary" data-action="share">Sicherung teilen</button>
+<p class="hint u-inset">Öffnet das Teilen-Menü deines Geräts, zum Beispiel für E-Mail, Drive oder Claude. Die Datei enthält alle deine Daten.</p>` : ""}
+<label class="secondary filebtn"><input class="sr" type="file" accept=".csv,text/csv,text/plain" data-change="restore-file">Aus Sicherung wiederherstellen</label>
+<p class="hint u-inset">Wähle eine Datei, die diese App exportiert hat. Vor dem Ersetzen siehst du, was darin steht.</p></div>
+<div class="stack"><h2 class="label">Tagebuch zum Essen</h2>${diaryFacts(app2)}</div>`);
+  }
+  function versionPage(app2) {
     const inst = app2.install;
-    const installBlock = inst === "none" ? "" : `<div class="stack"><h2 class="label">App</h2>${inst === "standalone" ? '<div class="card lines"><div><p>Installiert</p><p class="hint">Läuft als eigene App</p></div></div>' : `<button class="secondary" data-action="install">${inst === "installed" ? "Installierte App öffnen" : "Als App installieren"}</button>
+    const installBlock = inst === "none" ? "" : `<div class="stack"><h2 class="label">Installieren</h2>${inst === "standalone" ? '<div class="card lines"><div><p>Installiert</p><p class="hint">Läuft als eigene App</p></div></div>' : `<button class="secondary" data-action="install">${inst === "installed" ? "Installierte App öffnen" : "Als App installieren"}</button>
 <p class="hint u-inset">Die App bekommt ein eigenes Symbol und ein eigenes Fenster.</p>`}</div>`;
     const up = app2.update;
     const busy = ["checking", "loading", "restarting"].includes(up.state);
     const upText = { idle: "", checking: "Suche nach einer neuen Version …", current: "Du hast die neueste Version.", offline: "Keine Verbindung. Versuch es später noch einmal.", loading: `Neue Version wird geladen … ${up.percent} %`, restarting: "Fertig geladen. Die App startet neu …" }[up.state];
     const progress2 = up.state === "loading" || up.state === "restarting" ? `<div class="track" role="progressbar" aria-label="Fortschritt der Aktualisierung" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${up.percent}"><div style="width:${up.percent}%"></div></div>` : up.state === "checking" ? '<div class="track busy" role="progressbar" aria-label="Suche nach einer neuen Version"><div></div></div>' : "";
-    const built2 = up.time ? new Date(up.time).toLocaleString("de-DE", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
-    const updateBlock = !up.available ? "" : `<div class="stack"><h2 class="label">Version</h2>
-<div class="card lines"><div><p>Stand</p><p class="hint u-right">${built2}</p></div></div>
+    const updateBlock = !up.available ? '<p class="hint u-inset">In dieser Fassung ist immer der neueste Stand zu sehen.</p>' : `<div class="stack"><div class="card lines"><div><p>Stand</p><p class="hint u-right">${builtText(up.time)}</p></div></div>
 <button class="secondary" data-action="update"${busy ? " disabled" : ""}>App aktualisieren</button>
 ${progress2}
-<p class="hint u-inset" role="status">${upText || "Holt die neueste Version der App. Deine Gewohnheiten, Einträge und Trainings bleiben erhalten."}</p></div>`;
+<p class="hint u-inset" role="status">${upText || "Holt die neueste Version der App. Deine Gewohnheiten, Einträge, Trainings und dein Tagebuch bleiben erhalten."}</p></div>`;
+    return page("Version", "Aktualisieren und installieren", `${updateBlock}${installBlock}`);
+  }
+  var garminPage = (app2) => page("Garmin", "Schritte, Ausdauer und Puls von der Uhr", garminBlock(app2) || '<p class="hint u-inset">Garmin gibt es nur in der installierten App. In dieser Fassung darf die Seite keine fremden Server abfragen.</p>');
+  var productPage = (app2) => page("Produktdatenbank", "Strichcode und Suche", productBlock(app2));
+  var vorratPage = (app2) => page("Vorrats-App", "Einmalige Übernahme", vorratBlock(app2));
+  function home(app2) {
+    const theme = app2.data.settings.theme;
+    const option = (value, label) => `<button data-action="theme" data-theme="${value}" aria-pressed="${theme === value}">${label}</button>`;
+    const habits = app2.data.habits.filter((h) => !h.paused).length;
+    const target = app2.kcal?.ready ? targetOn(app2.kcal.store.diary, app2.today) : null;
+    const g = app2.garmin;
+    const up = app2.update;
     return `<div class="view">
 <header class="head u-head-top"><h1>Einstellungen</h1></header>
 <div class="body u-gap-l">
 <div class="stack"><h2 class="label">Darstellung</h2>
 <div class="seg">${option("system", "System")}${option("light", "Hell")}${option("dark", "Dunkel")}</div>
 <p class="hint u-inset">System folgt der Einstellung deines Geräts.</p></div>
-${pausedBlock}
-${installBlock}
-<div class="stack"><h2 class="label">Daten</h2>
-<div class="card lines"><div><p class="u-nowrap">Speicherort</p><p class="hint u-right">${where}</p></div></div>
-<p class="hint u-inset">${note}</p>
-<button class="secondary" data-action="export">Sicherung als CSV exportieren</button>
-<p class="hint u-inset">Eine Datei mit allen Gewohnheiten, Einträgen, Notizen, Sprints, Plänen, Trainings und dem Kalorientagebuch. Sie lässt sich in Excel öffnen.</p>
-${app2.canShare ? `<button class="secondary" data-action="share">Sicherung teilen</button>
-<p class="hint u-inset">Öffnet das Teilen-Menü deines Geräts, zum Beispiel für E-Mail, Drive oder Claude. Die Datei enthält alle deine Daten.</p>` : ""}
-<label class="secondary filebtn"><input class="sr" type="file" accept=".csv,text/csv,text/plain" data-change="restore-file">Aus Sicherung wiederherstellen</label>
-<p class="hint u-inset">Wähle eine Datei, die diese App exportiert hat. Vor dem Ersetzen siehst du, was darin steht.</p></div>
-${kalorienSettings(app2)}
-${garminBlock(app2)}
-${updateBlock}
+${group("Ziele", `${row("gewohnheiten", "Gewohnheiten", habits === 1 ? "1 aktiv" : `${habits} aktiv`)}<button class="srow" data-action="kcal-target"><span>Kalorien und Nährwerte</span><span class="sstat">${target?.kcal ? `${kcal(target.kcal)} kcal` : "Kein Ziel"}</span>${icon.right()}</button>`)}
+${group("Verbindungen", `${row("garmin", "Garmin", !g?.available ? "Nur in der App" : g.connected ? "Verbunden" : "Nicht eingerichtet")}${row("produktdatenbank", "Produkt&shy;datenbank", app2.kcal?.online ? "Open Food Facts" : "Nicht verfügbar")}${row("vorrat", "Vorrats-App", "Übernehmen")}`)}
+${group("Daten", row("sicherung", "Sicherung", app2.sync.mode === "db" ? "Claude-Konto" : app2.persistent ? "Auf diesem Gerät" : "Nicht gespeichert"))}
+${group("App", row("version", "Version", up.available && up.time ? new Date(up.time).toLocaleDateString("de-DE", { day: "numeric", month: "numeric", year: "numeric" }) : app2.install === "standalone" ? "Installiert" : ""))}
 </div></div>`;
+  }
+  var PAGES = { gewohnheiten: habitsPage, garmin: garminPage, produktdatenbank: productPage, vorrat: vorratPage, sicherung: backupPage, version: versionPage };
+  function einstellungen(app2) {
+    return (PAGES[app2.route.sub] ?? home)(app2);
   }
   function restoreSheet(app2, sheet) {
     const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -2797,6 +2409,7 @@ ${sheet.diary ? "" : '<p class="hint u-inset">Diese Sicherung enthält kein Kalo
 
   // src/ui/update.js
   var CACHE_PREFIX = "habit-tracker-";
+  var TAKEOVER_MS = 6e3;
   async function download(path, onBytes) {
     const response = await fetch(path, { cache: "no-store" });
     if (!response.ok) throw new Error(`${path}: ${response.status}`);
@@ -2844,8 +2457,13 @@ ${sheet.diary ? "" : '<p class="hint u-inset">Diese Sicherung enthält kein Kalo
       percent = 100;
       set("restarting");
       const registration = await navigator.serviceWorker?.getRegistration();
+      const takenOver = new Promise((done) => {
+        navigator.serviceWorker?.addEventListener("controllerchange", done, { once: true });
+        setTimeout(done, TAKEOVER_MS);
+      });
       await registration?.update().catch(() => {
       });
+      if (registration?.installing || registration?.waiting) await takenOver;
       for (const key of await caches.keys()) if (key.startsWith(CACHE_PREFIX) && key !== cacheName) await caches.delete(key);
     }
     async function run() {
@@ -2942,6 +2560,230 @@ ${sheet.diary ? "" : '<p class="hint u-inset">Diese Sicherung enthält kein Kalo
     return { actions: actions2, onChange, sheets: { restore: restoreSheet } };
   }
 
+  // src/core/activities.js
+  var NUMBERS = [
+    "distance",
+    "duration",
+    "elapsedDuration",
+    "movingDuration",
+    "elevationGain",
+    "elevationLoss",
+    "averageSpeed",
+    "maxSpeed",
+    "calories",
+    "bmrCalories",
+    "averageHR",
+    "maxHR",
+    "steps",
+    "lapCount",
+    "averageRunningCadenceInStepsPerMinute",
+    "maxRunningCadenceInStepsPerMinute",
+    "averageBikingCadenceInRevPerMinute",
+    "maxBikingCadenceInRevPerMinute",
+    "avgStrokeCadence",
+    "maxStrokeCadence",
+    "strokes",
+    "avgPower",
+    "maxPower",
+    "normPower",
+    "aerobicTrainingEffect",
+    "anaerobicTrainingEffect",
+    "activityTrainingLoad",
+    "vO2MaxValue",
+    "moderateIntensityMinutes",
+    "vigorousIntensityMinutes",
+    "hrTimeInZone_1",
+    "hrTimeInZone_2",
+    "hrTimeInZone_3",
+    "hrTimeInZone_4",
+    "hrTimeInZone_5",
+    "avgRespirationRate",
+    "minRespirationRate",
+    "maxRespirationRate",
+    "avgStress",
+    "startStress",
+    "endStress",
+    "maxStress",
+    "differenceBodyBattery",
+    "minTemperature",
+    "maxTemperature",
+    "minElevation",
+    "maxElevation",
+    "waterEstimated",
+    "totalSets",
+    "activeSets",
+    "totalReps",
+    "floorsClimbed",
+    "avgStrideLength"
+  ];
+  var TEXTS = ["activityName", "startTimeLocal", "startTimeGMT", "trainingEffectLabel", "aerobicTrainingEffectMessage", "anaerobicTrainingEffectMessage", "locationName"];
+  var ACTIVITIES_MAX = 400;
+  function pickActivity(raw) {
+    const id = Number(raw?.activityId);
+    const start = String(raw?.startTimeLocal ?? "");
+    if (!Number.isSafeInteger(id) || id <= 0 || !/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(start)) return null;
+    const out = { id, type: String(raw?.activityType?.typeKey ?? "").slice(0, 40).replace(/[^a-z0-9_]/gi, "") };
+    for (const key of NUMBERS) {
+      const n = Number(raw[key]);
+      if (raw[key] !== null && raw[key] !== void 0 && Number.isFinite(n) && Math.abs(n) < 1e9) out[key] = Math.round(n * 100) / 100;
+    }
+    for (const key of TEXTS) if (typeof raw[key] === "string" && raw[key]) out[key] = raw[key].slice(0, 80);
+    return out;
+  }
+  function mergeActivities(old, fresh) {
+    const byId2 = /* @__PURE__ */ new Map();
+    for (const a of [...Array.isArray(old) ? old : [], ...fresh]) if (a && Number.isSafeInteger(a.id) && typeof a.startTimeLocal === "string") byId2.set(a.id, a);
+    return [...byId2.values()].sort((a, b) => b.startTimeLocal.localeCompare(a.startTimeLocal)).slice(0, ACTIVITIES_MAX);
+  }
+  var TYPE_NAMES = {
+    elliptical: "Crosstrainer",
+    indoor_rowing: "Rudern (Gerät)",
+    rowing: "Rudern",
+    rowing_v2: "Rudern",
+    indoor_cycling: "Indoor-Radfahren",
+    cycling: "Radfahren",
+    road_biking: "Rennrad",
+    mountain_biking: "Mountainbike",
+    virtual_ride: "Virtuelle Radfahrt",
+    running: "Laufen",
+    treadmill_running: "Laufband",
+    trail_running: "Trailrunning",
+    indoor_running: "Laufen (Halle)",
+    walking: "Gehen",
+    indoor_walking: "Gehen (drinnen)",
+    treadmill_walking: "Laufband gehen",
+    casual_walking: "Spaziergang",
+    speed_walking: "Schnelles Gehen",
+    hiking: "Wandern",
+    strength_training: "Krafttraining",
+    indoor_cardio: "Cardio",
+    cardio: "Cardio",
+    hiit: "HIIT",
+    stair_climbing: "Treppensteigen",
+    stair_stepper: "Stepper",
+    lap_swimming: "Schwimmen (Bahn)",
+    open_water_swimming: "Freiwasserschwimmen",
+    swimming: "Schwimmen",
+    yoga: "Yoga",
+    pilates: "Pilates",
+    breathwork: "Atemübung",
+    fitness_equipment: "Fitnessgerät",
+    other: "Sonstiges"
+  };
+  var typeName = (type) => TYPE_NAMES[type] ?? (type ? type.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "Aktivität");
+  var activityDay = (a) => a.startTimeLocal.slice(0, 10);
+  var activityClock = (a) => a.startTimeLocal.slice(11, 16);
+  var activityCounts = (a) => activityKind(a.type);
+  var de = (n, digits = 0) => n.toLocaleString("de-DE", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  function clock2(seconds) {
+    const s = Math.round(seconds);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor(s % 3600 / 60);
+    const rest = String(s % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${rest} h` : `${m}:${rest} min`;
+  }
+  var km = (meters) => meters >= 1e3 ? `${de(meters / 1e3, 2)} km` : `${de(meters)} m`;
+  var paced = (type) => /run|walk|hik|treadmill/.test(type);
+  var speed = (type, mps) => paced(type) ? `${clock2(1e3 / mps).replace(" min", "")} min/km` : `${de(mps * 3.6, 1)} km/h`;
+  var EFFECT = { NO_BENEFIT: "Kein Nutzen", RECOVERY: "Erholung", MINOR_BENEFIT: "Geringer Nutzen", MAINTAINING: "Erhaltend", IMPROVING: "Verbessernd", HIGHLY_IMPROVING: "Stark verbessernd", OVERREACHING: "Überlastend" };
+  var LABEL = { RECOVERY: "Erholung", AEROBIC_BASE: "Grundlage", TEMPO: "Tempo", LACTATE_THRESHOLD: "Schwelle", SPEED: "Geschwindigkeit", VO2MAX: "VO2max", ANAEROBIC_CAPACITY: "Anaerob", SPRINT: "Sprint", UNKNOWN: "" };
+  var words = (table, text3) => {
+    const key = String(text3 ?? "").toUpperCase().replace(/_\d+$/, "");
+    return table[key] ?? Object.entries(table).find(([k]) => key.startsWith(k))?.[1] ?? "";
+  };
+  var effect = (value, message) => `${de(value, 1)}${words(EFFECT, message) ? ` · ${words(EFFECT, message)}` : ""}`;
+  function heartZones(a) {
+    const seconds = [1, 2, 3, 4, 5].map((z) => a[`hrTimeInZone_${z}`] ?? 0);
+    const total = seconds.reduce((x, y) => x + y, 0);
+    return total > 0 ? seconds.map((s, i) => ({ zone: i + 1, seconds: s, share: s / total })) : [];
+  }
+  function activityFacts(a) {
+    const has = (key) => a[key] !== void 0 && a[key] !== null;
+    const row3 = (rows, label, key, format) => {
+      if (has(key) && (a[key] !== 0 || key === "differenceBodyBattery")) rows.push([label, format(a[key])]);
+    };
+    const groups = [];
+    const add = (title, build) => {
+      const rows = [];
+      build(rows);
+      if (rows.length) groups.push({ title, rows });
+    };
+    add("Überblick", (r) => {
+      row3(r, "Dauer", "duration", clock2);
+      if (has("movingDuration") && Math.abs(a.movingDuration - (a.duration ?? 0)) >= 5) row3(r, "Zeit in Bewegung", "movingDuration", clock2);
+      if (has("elapsedDuration") && Math.abs(a.elapsedDuration - (a.duration ?? 0)) >= 5) row3(r, "Verstrichene Zeit", "elapsedDuration", clock2);
+      row3(r, "Distanz", "distance", km);
+      row3(r, paced(a.type) ? "Ø Tempo" : "Ø Geschwindigkeit", "averageSpeed", (v) => speed(a.type, v));
+      row3(r, paced(a.type) ? "Bestes Tempo" : "Max. Geschwindigkeit", "maxSpeed", (v) => speed(a.type, v));
+      row3(r, "Kalorien gesamt", "calories", (v) => `${de(v)} kcal`);
+      if (has("calories") && has("bmrCalories") && a.calories > a.bmrCalories) r.push(["Davon aktiv", `${de(a.calories - a.bmrCalories)} kcal`]);
+      row3(r, "Schritte", "steps", (v) => de(v));
+      row3(r, "Runden", "lapCount", (v) => de(v));
+    });
+    add("Herzfrequenz", (r) => {
+      row3(r, "Ø Puls", "averageHR", (v) => `${de(v)} S/min`);
+      row3(r, "Spitzenpuls", "maxHR", (v) => `${de(v)} S/min`);
+    });
+    add("Trainingswirkung", (r) => {
+      row3(r, "Aerob", "aerobicTrainingEffect", (v) => effect(v, a.aerobicTrainingEffectMessage));
+      row3(r, "Anaerob", "anaerobicTrainingEffect", (v) => effect(v, a.anaerobicTrainingEffectMessage));
+      if (words(LABEL, a.trainingEffectLabel)) r.push(["Hauptnutzen", words(LABEL, a.trainingEffectLabel)]);
+      row3(r, "Trainingsbelastung", "activityTrainingLoad", (v) => de(v));
+      row3(r, "VO2max", "vO2MaxValue", (v) => de(v));
+    });
+    add("Intensitätsminuten", (r) => {
+      const moderate = a.moderateIntensityMinutes ?? 0;
+      const vigorous = a.vigorousIntensityMinutes ?? 0;
+      if (!moderate && !vigorous) return;
+      r.push(["Einfach (moderat)", `${de(moderate)} min`], ["Intensiv", `${de(vigorous)} min, zählt doppelt: ${de(2 * vigorous)}`], ["Gesamt", `${de(moderate + 2 * vigorous)} min`]);
+    });
+    add("Bewegung", (r) => {
+      row3(r, "Ø Schrittfrequenz", "averageRunningCadenceInStepsPerMinute", (v) => `${de(v)} Schritte/min`);
+      row3(r, "Max. Schrittfrequenz", "maxRunningCadenceInStepsPerMinute", (v) => `${de(v)} Schritte/min`);
+      row3(r, "Ø Schrittlänge", "avgStrideLength", (v) => `${de(v / 100, 2)} m`);
+      row3(r, "Ø Trittfrequenz", "averageBikingCadenceInRevPerMinute", (v) => `${de(v)} U/min`);
+      row3(r, "Max. Trittfrequenz", "maxBikingCadenceInRevPerMinute", (v) => `${de(v)} U/min`);
+      row3(r, "Ø Schlagfrequenz", "avgStrokeCadence", (v) => `${de(v)} Schläge/min`);
+      row3(r, "Max. Schlagfrequenz", "maxStrokeCadence", (v) => `${de(v)} Schläge/min`);
+      row3(r, "Schläge", "strokes", (v) => de(v));
+      row3(r, "Ø Leistung", "avgPower", (v) => `${de(v)} W`);
+      row3(r, "Max. Leistung", "maxPower", (v) => `${de(v)} W`);
+      row3(r, "Normalisierte Leistung", "normPower", (v) => `${de(v)} W`);
+      row3(r, "Sätze", "totalSets", (v) => has("activeSets") ? `${de(a.activeSets)} aktiv von ${de(v)}` : de(v));
+      row3(r, "Wiederholungen", "totalReps", (v) => de(v));
+    });
+    add("Höhe", (r) => {
+      row3(r, "Anstieg", "elevationGain", (v) => `${de(v)} m`);
+      row3(r, "Abstieg", "elevationLoss", (v) => `${de(v)} m`);
+      row3(r, "Niedrigster Punkt", "minElevation", (v) => `${de(v)} m`);
+      row3(r, "Höchster Punkt", "maxElevation", (v) => `${de(v)} m`);
+      row3(r, "Stockwerke", "floorsClimbed", (v) => de(v));
+    });
+    add("Körper", (r) => {
+      row3(r, "Ø Atemfrequenz", "avgRespirationRate", (v) => `${de(v)} Atemzüge/min`);
+      if (has("minRespirationRate") && has("maxRespirationRate")) r.push(["Atemfrequenz von bis", `${de(a.minRespirationRate)} bis ${de(a.maxRespirationRate)}`]);
+      row3(r, "Ø Stress", "avgStress", (v) => de(v));
+      if (has("startStress") && has("endStress")) r.push(["Stress Beginn und Ende", `${de(a.startStress)} → ${de(a.endStress)}`]);
+      row3(r, "Body Battery", "differenceBodyBattery", (v) => `${v > 0 ? "+" : ""}${de(v)}`);
+      row3(r, "Geschätzter Schweißverlust", "waterEstimated", (v) => `${de(v)} ml`);
+      if (has("minTemperature") && has("maxTemperature")) r.push(["Temperatur", `${de(a.minTemperature)} bis ${de(a.maxTemperature)} °C`]);
+    });
+    return groups;
+  }
+  function trainingLog(sessions, activities) {
+    const two2 = (n) => String(n).padStart(2, "0");
+    const own = (Array.isArray(sessions) ? sessions : []).map((s) => {
+      const start = new Date(s.start);
+      const done = s.sets.filter((x) => x.done);
+      return { key: `app-${s.id}`, source: "app", group: "kraft", id: s.id, day: s.day, clock: `${two2(start.getHours())}:${two2(start.getMinutes())}`, title: s.planName, minutes: Math.max(0, Math.round(((s.end ?? s.start) - s.start) / 6e4)), sets: done.length, volume: Math.round(done.reduce((sum2, x) => sum2 + (x.w ?? 0) * (x.r ?? 0), 0)) };
+    });
+    const watch = (Array.isArray(activities) ? activities : []).map((a) => {
+      const counts = activityCounts(a);
+      return { key: `uhr-${a.id}`, source: "uhr", group: counts === "kraft" ? "kraft" : counts ? "ausdauer" : "sonst", id: a.id, day: activityDay(a), clock: activityClock(a), title: typeName(a.type), minutes: Math.round((a.duration ?? 0) / 60), heart: a.averageHR ? Math.round(a.averageHR) : 0 };
+    });
+    return [...own, ...watch].sort((x, y) => (y.day + y.clock).localeCompare(x.day + x.clock));
+  }
+
   // src/core/cells.js
   function cellState(habit, entries, day, today2) {
     const weekly2 = weeklyOn(habit, day);
@@ -2964,8 +2806,55 @@ ${sheet.diary ? "" : '<p class="hint u-inset">Diese Sicherung enthält kein Kalo
     notdue: "nicht fällig"
   };
 
+  // src/ui/charts.js
+  var compact = (n) => n >= 1e4 ? `${(Math.round(n / 100) / 10).toLocaleString("de-DE")}k` : fmt(n >= 100 ? Math.round(n) : Math.round(n * 10) / 10);
+  var round = (n) => fmt(n >= 100 ? Math.round(n) : Math.round(n * 10) / 10);
+  function barChart({ buckets, target = 0, caption, goalText = "", axis = "", less = false }) {
+    const top = Math.max(target, ...buckets.map((b) => b.value)) || 1;
+    const bars = buckets.map((b) => {
+      const height = Math.round(b.value / top * 100);
+      const met = target > 0 && (less ? b.value > 0 && b.value <= target : b.value >= target);
+      return `<div class="wbar${b.current ? " current" : ""}${met ? " met" : ""}"><span class="num">${b.value > 0 ? compact(b.value) : ""}</span><div class="col"><i style="height:${b.value > 0 ? Math.max(height, 3) : 0}%"></i></div><small>${b.label}</small></div>`;
+    }).join("");
+    const summary2 = buckets.map((b) => `${b.name}: ${round(b.value)}`).join(", ");
+    const goal = target > 0 ? `<div class="plot"><div class="goal" style="bottom:${Math.round(target / top * 100)}%"></div></div>` : "";
+    const legend = [goalText ? `<span><i class="dash"></i>${goalText}</span>` : "", target > 0 ? `<span><i class="sw double"></i>${less ? "Im Ziel" : "Ziel erreicht"}</span>` : "", axis ? `<span>${axis}</span>` : ""].filter(Boolean).join("");
+    return `<div class="card wchart"><p class="hint">${caption}</p>
+<div class="wbars" role="img" aria-label="${caption}. ${summary2}.${goalText ? ` ${goalText}.` : ""}">${goal}${bars}</div>
+${legend ? `<p class="hint wlegend">${legend}</p>` : ""}</div>`;
+  }
+  function weekChart({ weeks, target = 0, what, goalText = "" }) {
+    return barChart({ buckets: weeks.map((w) => ({ ...w, label: String(isoWeek(w.start)), name: `KW ${isoWeek(w.start)}` })), target, caption: `Letzte 8 Wochen · ${what}`, goalText, axis: "Unten: Kalenderwoche" });
+  }
+  function intensityBars({ buckets, caption, first = "Woche" }) {
+    const top = Math.max(1, ...buckets.map((w) => w.total));
+    const bars = buckets.map((w) => `<div class="wbar${w.current ? " current" : ""}"><span class="num">${w.total || ""}</span><div class="col stackcol"><i class="double" style="height:${2 * w.vigorous / top * 100}%"></i><i class="single" style="height:${w.moderate / top * 100}%"></i></div><small>${w.label}</small></div>`).join("");
+    const rows = [...buckets].reverse().map((w) => `<tr${w.current ? ' class="current"' : ""}><th scope="row">${w.name}</th><td>${w.moderate}</td><td>${w.vigorous} <small>× 2 = ${2 * w.vigorous}</small></td><td><b>${w.total}</b></td></tr>`).join("");
+    return `<div class="card wchart"><p class="hint">${caption}</p>
+<div class="wbars" role="img" aria-label="${caption}. ${buckets.map((w) => `${w.name}: ${w.total}`).join(", ")}.">${bars}</div>
+<p class="hint wlegend"><span><i class="sw single"></i>einfach (moderat)</span><span><i class="sw double"></i>doppelt (intensiv × 2)</span></p>
+<table class="itable"><thead><tr><th scope="col">${first}</th><th scope="col">Einfach</th><th scope="col">Intensiv</th><th scope="col">Gesamt</th></tr></thead><tbody>${rows}</tbody></table>
+<p class="hint">Aus den Ausdauer-Einheiten der Uhr. Intensive Minuten zählen doppelt, wie bei Garmin.</p></div>`;
+  }
+  function intensityChart(weeks) {
+    return intensityBars({ buckets: weeks.map((w) => ({ ...w, label: String(isoWeek(w.start)), name: `KW ${isoWeek(w.start)}` })), caption: "Letzte 8 Wochen · gesamt pro Woche" });
+  }
+  var tile = (value, label, sub = "") => `<div class="tile"><b class="num">${value}</b><span>${label}</span>${sub ? `<small>${sub}</small>` : ""}</div>`;
+  function heartLine(series, label) {
+    if (series.length < 2) return "";
+    const W = 300;
+    const H = 64;
+    const last = series[series.length - 1][0] || 1;
+    const low = Math.min(...series.map((p) => p[1]));
+    const high = Math.max(...series.map((p) => p[1]));
+    const y = (bpm) => high === low ? H / 2 : H - 4 - (bpm - low) / (high - low) * (H - 8);
+    const points = series.map(([m, bpm]) => `${(m / last * W).toFixed(1)},${y(bpm).toFixed(1)}`).join(" ");
+    return `<div class="hline"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${label}"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
+<p class="hint"><span>Puls ${low} bis ${high}</span><span>${last} Min.</span></p></div>`;
+  }
+
   // src/ui/gewohnheit.js
-  function kpi2(big, small, label) {
+  function kpi(big, small, label) {
     return `<div><b>${big}${small ? ` <small>${small}</small>` : ""}</b><span>${label}</span></div>`;
   }
   var range = (from, to) => `${dayOfMonth(from)}.${monthName(from) === monthName(to) ? "" : ` ${monthName(from)}`} bis ${dayOfMonth(to)}. ${monthName(to)}`;
@@ -3103,7 +2992,7 @@ ${open(s.day)}</div>`).join("")}</div></div>`;
     const now = currentStreak(habit, entries, today2);
     const best = longestStreak(habit, entries, today2);
     const month = monthSummary(habit, entries, today2, today2);
-    const third = month.due === null ? kpi2(month.done, "Mal", `Im ${monthName(today2)}`) : kpi2(month.done, `von ${month.due}`, `Im ${monthName(today2)}`);
+    const third = month.due === null ? kpi(month.done, "Mal", `Im ${monthName(today2)}`) : kpi(month.done, `von ${month.due}`, `Im ${monthName(today2)}`);
     const rate = rate30(habit, entries, today2);
     const avg = habit.type === "amount" ? average30(habit, entries, today2) : null;
     const facts = [];
@@ -3116,7 +3005,7 @@ ${open(s.day)}</div>`).join("")}</div></div>`;
 <div class="detail-head"><h1 class="title">${esc(habit.name)}</h1><p class="date u-plain">${scheduleLabel(habit)}${goal}${habit.paused ? " · pausiert" : ""}</p></div>
 <div class="body gap20 u-pad-page">
 ${sprintCard(app2, habit, entries)}
-<div class="kpis u-inset-s">${kpi2(now, streakUnit(habit, now), "Aktuelle Serie")}${kpi2(best, streakUnit(habit, best), "Längste Serie")}${third}</div>
+<div class="kpis u-inset-s">${kpi(now, streakUnit(habit, now), "Aktuelle Serie")}${kpi(best, streakUnit(habit, best), "Längste Serie")}${third}</div>
 ${facts.length ? `<p class="hint u-subline">${facts.join(", ")}.</p>` : ""}
 ${calendar(app2, habit, entries)}
 ${heat(app2, habit, entries)}
@@ -3130,9 +3019,540 @@ ${tab === "sprints" ? sprintList(app2, habit, entries) : noteList(app2, habit, e
 </div></div>`;
   }
 
+  // src/core/dashboard.js
+  function dashboardHabits(state) {
+    const live = state.habits.filter((h) => !h.paused);
+    const pick = (source, pattern, amountOnly = false) => live.find((h) => h.garmin === source) ?? live.find((h) => pattern.test(h.name) && (!amountOnly || h.type === "amount")) ?? null;
+    return { steps: pick("steps", /schritt|steps/i, true), cardio: pick("cardio", /ausdauer|cardio/i), strength: pick("strength", /kraft|strength/i) };
+  }
+  function periodSummary(habit, entries, from, to) {
+    const first = lifeStart(habit, entries);
+    const start = from < first ? first : from;
+    const out = { days: Math.max(0, diffDays(start, to) + 1), total: 0, count: 0, hit: 0, best: null, last: null, hr: 0, max: 0, moderate: 0, vigorous: 0 };
+    let hrSum = 0;
+    let hrWeight = 0;
+    for (let d = start; d <= to; d = addDays(d, 1)) {
+      const e = entries[d];
+      if (!(e?.v > 0)) continue;
+      out.total += e.v;
+      out.count += 1;
+      out.last = d;
+      if (e.v >= habit.target) out.hit += 1;
+      if (!out.best || e.v > out.best.value) out.best = { day: d, value: e.v };
+      if (e.hr) {
+        hrSum += e.hr * e.v;
+        hrWeight += e.v;
+      }
+      out.max = Math.max(out.max, e.hm ?? 0);
+      out.moderate += e.im ?? 0;
+      out.vigorous += e.iv ?? 0;
+    }
+    out.hr = hrWeight ? Math.round(hrSum / hrWeight) : 0;
+    out.intensity = out.moderate + 2 * out.vigorous;
+    return out;
+  }
+  var DASH_PERIODS = { tage7: "7 Tage", wochen4: "4 Wochen", wochen8: "8 Wochen" };
+  function dashRange(period, today2) {
+    if (period === "tage7") {
+      const from2 = addDays(today2, -6);
+      const buckets2 = Array.from({ length: 7 }, (_, i) => {
+        const d = addDays(from2, i);
+        return { start: d, end: d, label: WD_SHORT[weekday(d)], name: WD_SHORT[weekday(d)], current: d === today2 };
+      });
+      return { period, unit: "day", from: from2, to: today2, prevFrom: addDays(from2, -7), prevTo: addDays(from2, -1), buckets: buckets2 };
+    }
+    const n = period === "wochen4" ? 4 : 8;
+    const monday = weekStart(today2);
+    const from = addDays(monday, -7 * (n - 1));
+    const buckets = Array.from({ length: n }, (_, i) => {
+      const start = addDays(from, 7 * i);
+      return { start, end: addDays(start, 6), label: String(isoWeek(start)), name: `KW ${isoWeek(start)}`, current: start === monday };
+    });
+    return { period: n === 4 ? "wochen4" : "wochen8", unit: "week", from, to: today2, prevFrom: addDays(from, -7 * n), prevTo: addDays(from, -1), buckets };
+  }
+  function bucketValues(entries, buckets, today2) {
+    return buckets.map((b) => {
+      const out = { ...b, total: 0, count: 0, moderate: 0, vigorous: 0, days: Math.max(0, diffDays(b.start, b.end > today2 ? today2 : b.end) + 1) };
+      for (let d = b.start; d <= b.end; d = addDays(d, 1)) {
+        const e = entries[d];
+        if (!(e?.v > 0)) continue;
+        out.total += e.v;
+        out.count += 1;
+        out.moderate += e.im ?? 0;
+        out.vigorous += e.iv ?? 0;
+      }
+      out.intensity = out.moderate + 2 * out.vigorous;
+      return out;
+    });
+  }
+  function changePercent(now, nowDays, before, beforeDays) {
+    if (!(before > 0) || !(beforeDays > 0) || !(nowDays > 0)) return null;
+    return Math.round((now / nowDays - before / beforeDays) / (before / beforeDays) * 100);
+  }
+  function habitRate(state, from, to, today2) {
+    let due = 0;
+    let done = 0;
+    for (let d = from; d <= to && d <= today2; d = addDays(d, 1)) {
+      const s = dayStatus(state, d);
+      due += s.due;
+      done += s.done;
+    }
+    return { due, done, percent: due ? Math.round(done / due * 100) : null };
+  }
+  function diaryPeriod(diary, from, to, today2) {
+    const end = to > today2 ? today2 : to;
+    const entries = diary.entries.filter((e) => e.day >= from && e.day <= end);
+    const days = new Set(entries.map((e) => e.day)).size;
+    const total = sum(entries);
+    return { days, total, mean: Object.fromEntries(NUTRIENTS.map((n) => [n, days ? total[n] / days : 0])) };
+  }
+  function diaryBuckets(diary, buckets, today2) {
+    return buckets.map((b) => {
+      const p = diaryPeriod(diary, b.start, b.end, today2);
+      return { ...b, days: p.days, value: b.start === b.end ? p.total.kcal : p.mean.kcal, mean: p.mean };
+    });
+  }
+
+  // src/core/images.js
+  var IMAGE_IDS = ["arnold-press", "ausfallschritte", "bankdruecken", "bizeps-curls", "bulgarian-split-squats", "cardio-crosstrainer", "cardio-laufband-gehen", "cardio-radfahren", "cardio-rudern", "crunch-gewicht", "crunches", "curls-liegend", "enges-bankdruecken", "farmers-walk", "fliegende", "frontheben", "goblet-squats", "hammer-curls", "hip-thrust", "kickbacks", "kniebeugen-koerpergewicht", "kniebeugen-kurzhanteln", "konzentrations-curls", "liegestuetze", "reverse-flys", "rudern-einarmig", "rudern-schraegbank", "rudern-vorgebeugt", "rumaenisches-kreuzheben", "russian-twist", "schraegbank-curls", "schraegbank-fliegende", "schraegbankdruecken", "schulterdruecken", "seitbeugen", "seitheben", "shrugs", "split-squats", "step-ups", "stirndruecken", "trizeps-ueber-kopf", "ueberzuege", "wadenheben"];
+  var IMAGE_SIZE = { width: 484, height: 160 };
+  var IMAGE_NOTES = {
+    "hip-thrust": "Das Bild zeigt die Übung mit Langhantel. Mit einer Kurzhantel auf der Hüfte ist die Bewegung dieselbe.",
+    "farmers-walk": "Das Bild zeigt Tragegriffe. Mit zwei Kurzhanteln geht es genauso.",
+    "russian-twist": "Das Bild zeigt eine Hantelscheibe statt einer Kurzhantel.",
+    "crunch-gewicht": "Das Bild zeigt eine Variante mit angehobenen Beinen und gestreckten Armen.",
+    "reverse-flys": "Das Bild zeigt die Variante im Sitzen.",
+    "ueberzuege": "Das Bild zeigt die Variante quer über der Bank.",
+    "split-squats": "Das Bild zeigt die Übung ohne Hanteln.",
+    "wadenheben": "Das Bild zeigt beide Beine auf einem flachen Brett. Auf einer Stufe wird der Weg größer."
+  };
+  var known = new Set(IMAGE_IDS);
+  var imagePath = (id) => known.has(id) ? `img/${id}.webp` : null;
+
+  // src/core/cardio.js
+  var CARDIO_ZONES = [
+    { name: "Locker", talk: "Du kannst dich in ganzen Sätzen unterhalten.", use: "Der größte Teil deines Ausdauertrainings. Baut die Grundlage auf und lässt dich schnell erholen." },
+    { name: "Zügig", talk: "Du kannst noch sprechen, aber nur in kurzen Sätzen.", use: "Ein- bis zweimal pro Woche für 15 bis 30 Minuten am Stück oder in längeren Abschnitten." },
+    { name: "Hart", talk: "Mehr als ein paar Wörter gehen nicht.", use: "Kurze Intervalle mit Pausen, höchstens einmal pro Woche. Bringt viel, kostet aber Erholung." }
+  ];
+  var CARDIO_KINDS = [
+    {
+      id: "cardio-crosstrainer",
+      name: "Crosstrainer",
+      how: ["Stell dich aufrecht hin, der Blick geht nach vorn, die Hände greifen locker die beweglichen Griffe.", "Die Füße bleiben ganz auf den Trittflächen, die Fersen heben nicht ab.", "Arme und Beine arbeiten gegengleich in einer runden, gleichmäßigen Bewegung."],
+      tips: ["Nicht auf die Griffe stützen und nicht nach vorn hängen: Das nimmt den Beinen die Arbeit ab.", "Lieber den Widerstand erhöhen als hektisch schneller treten.", "Schont die Gelenke und eignet sich gut für längere lockere Einheiten."]
+    },
+    {
+      id: "cardio-laufband-gehen",
+      name: "Laufband gehen",
+      how: ["Geh aufrecht, die Arme schwingen locker mit.", "Setz die Ferse auf und roll über den ganzen Fuß ab.", "Stell die Steigung so ein, dass du zügig gehst, ohne dich festhalten zu müssen."],
+      tips: ["Nicht am Griff festhalten: Das verfälscht die Belastung und die Haltung.", "Steigung macht Gehen fordernd, ohne dass du laufen musst. 5 bis 10 Prozent reichen meist.", "Gut an Tagen nach dem Beintraining und für die tägliche Schrittzahl."]
+    },
+    {
+      id: "cardio-rudern",
+      name: "Rudern",
+      how: ["Beginn vorn: Schienbeine senkrecht, Arme gestreckt, Rücken gerade.", "Der Zug läuft in dieser Reihenfolge: erst die Beine strecken, dann den Oberkörper leicht zurücklehnen, zuletzt die Arme zur unteren Brust ziehen.", "Zurück in umgekehrter Reihenfolge: Arme, Oberkörper, Beine. Der Rückweg dauert etwa doppelt so lang wie der Zug."],
+      tips: ["Die Kraft kommt aus den Beinen, nicht aus den Armen.", "Niedrige Schlagzahl mit kräftigem Zug ist besser als viele hastige Schläge. 20 bis 26 Schläge pro Minute sind ein guter Bereich.", "Der Rücken bleibt die ganze Zeit gerade, auch vorn."]
+    },
+    {
+      id: "cardio-radfahren",
+      name: "Radfahren",
+      how: ["Stell den Sattel so ein, dass das Knie am tiefsten Punkt noch leicht gebeugt ist.", "Tritt rund und gleichmäßig, der Oberkörper bleibt ruhig.", "Wähl den Widerstand so, dass du eine flüssige Trittfrequenz halten kannst."],
+      tips: ["Ein zu tiefer Sattel belastet die Knie, ein zu hoher lässt die Hüfte wippen.", "80 bis 95 Umdrehungen pro Minute sind für die meisten angenehm.", "Sehr gelenkschonend und gut dosierbar, auch für Intervalle."]
+    },
+    {
+      id: "cardio-allgemein",
+      name: "Cardio allgemein",
+      how: ["Alles, was den Puls für längere Zeit erhöht, zählt: zügiges Gehen draußen, Treppen, Schwimmen, Seilspringen, ein Spiel mit den Kindern.", "Fang locker an und steigere dich in den ersten fünf Minuten.", "Halte die Belastung so, dass du die geplante Zeit durchhältst."],
+      tips: ["Abwechslung hält dich dabei und verteilt die Belastung.", "Für die Gesundheit zählt die Summe über die Woche mehr als die einzelne Einheit.", "Trag in der Notiz ein, was du gemacht hast, dann siehst du später, was dir liegt."]
+    }
+  ];
+  var CARDIO_SESSIONS = [
+    { name: "Lockere Grundlage", minutes: "30 bis 60", steps: ["5 Minuten ganz locker beginnen.", "Im lockeren Bereich bleiben: Unterhalten muss möglich sein.", "Die letzten Minuten ausrollen."] },
+    { name: "Intervalle", minutes: "25 bis 30", steps: ["10 Minuten locker aufwärmen.", "5 bis 6 Mal: 2 Minuten hart, danach 2 Minuten ganz locker.", "5 Minuten locker auslaufen."] },
+    { name: "Kurz und zügig", minutes: "20", steps: ["5 Minuten locker aufwärmen.", "12 Minuten zügig am Stück.", "3 Minuten locker ausrollen."] }
+  ];
+  var CARDIO_PROGRESS = [
+    "Steigere zuerst die Dauer der lockeren Einheiten, etwa fünf Minuten mehr pro Woche.",
+    "Dann die Häufigkeit: lieber eine vierte Einheit als drei immer längere.",
+    "Zuletzt die Intensität: Erst wenn die Grundlage steht, kommen zügige und harte Abschnitte dazu.",
+    "Nach drei Wochen Steigerung eine leichtere Woche einlegen."
+  ];
+  var CARDIO_WITH_STRENGTH = [
+    "Am selben Tag: erst Krafttraining, danach Ausdauer. Müde Beine machen schwere Übungen unsicher.",
+    "Harte Intervalle nicht auf den Tag vor oder nach einem schweren Beintraining legen.",
+    "Lockeres Ausdauertraining an trainingsfreien Tagen hilft der Erholung, statt sie zu stören.",
+    "Bei vier Ausdauer- und zwei Krafteinheiten pro Woche: höchstens eine der Ausdauereinheiten hart."
+  ];
+
+  // src/ui/ausdauer.js
+  var list = (title, items, ordered = false) => `<section class="know"><h2 class="label">${title}</h2><${ordered ? "ol" : "ul"}>${items.map((t) => `<li>${esc(t)}</li>`).join("")}</${ordered ? "ol" : "ul"}></section>`;
+  var searchUrl = (name) => `https://www.youtube.com/results?search_query=${encodeURIComponent(`${name} richtige Technik Ausdauertraining`)}`;
+  function cardioOverview() {
+    const zones = CARDIO_ZONES.map((z) => `<div class="zone"><b>${esc(z.name)}</b><p>${esc(z.talk)}</p><p class="hint">${esc(z.use)}</p></div>`).join("");
+    const kinds = CARDIO_KINDS.map((k) => `<button class="exrow" data-action="cardio-info" data-id="${k.id}"><span><b>${esc(k.name)}</b></span>${icon.right()}</button>`).join("");
+    const sessions = CARDIO_SESSIONS.map((s) => `<div class="zone"><b>${esc(s.name)} <small>${esc(s.minutes)} Minuten</small></b><ol>${s.steps.map((t) => `<li>${esc(t)}</li>`).join("")}</ol></div>`).join("");
+    return `<section class="know"><h2 class="label">Wie hart ist richtig?</h2><div class="card zones">${zones}</div>
+<p class="hint u-inset">Der Sprechtest reicht als Maß. Eine Pulsuhr hilft, ist aber nicht nötig.</p></section>
+<section class="know"><h2 class="label">Die Arten</h2><div class="card">${kinds}</div></section>
+<section class="know"><h2 class="label">Einheiten zum Nachmachen</h2><div class="card zones">${sessions}</div></section>
+${list("Steigern", CARDIO_PROGRESS, true)}
+${list("Zusammen mit Krafttraining", CARDIO_WITH_STRENGTH)}
+<p class="hint">Allgemeine Trainingshinweise, keine medizinische Beratung. Bilder: free-exercise-db (gemeinfrei).</p>`;
+  }
+  function cardioPage(app2, sheet) {
+    const k = CARDIO_KINDS.find((kind) => kind.id === sheet.id);
+    if (!k) return "";
+    const src = imagePath(k.id);
+    const figure2 = !src ? "" : `<figure class="know-img"><img src="${src}" width="${IMAGE_SIZE.width}" height="${IMAGE_SIZE.height}" loading="lazy" decoding="async" alt="${esc(k.name)}"><figcaption class="hint">Zwei Momente der Bewegung.</figcaption></figure>`;
+    return `<div class="layer" data-action="backdrop"><div class="page" role="dialog" aria-modal="true" aria-labelledby="cardio-title">
+<div class="page-top"><button type="button" data-action="close">Zurück</button></div>
+<div class="page-title"><h1 class="title" id="cardio-title">${esc(k.name)}</h1></div>
+<div class="page-body end">
+<div class="know-video"><a class="primary" href="${searchUrl(k.name)}" target="_blank" rel="noopener">Auf YouTube suchen ↗</a><p class="hint">Für die Ausdauerarten ist noch kein Video hinterlegt. Der Knopf öffnet die YouTube-Suche.</p></div>
+${figure2}
+${list("So geht es", k.how, true)}${list("Tipps", k.tips)}
+</div></div></div>`;
+  }
+
+  // src/ui/wissen.js
+  function figure(id, name) {
+    const src = imagePath(id);
+    if (!src) return "";
+    return `<figure class="know-img"><img src="${src}" width="${IMAGE_SIZE.width}" height="${IMAGE_SIZE.height}" loading="lazy" decoding="async" alt="${esc(name)}: links die Ausgangsstellung, rechts die Endstellung"><figcaption class="hint">Links der Anfang, rechts das Ende der Bewegung.${IMAGE_NOTES[id] ? ` ${esc(IMAGE_NOTES[id])}` : ""}</figcaption></figure>`;
+  }
+  var tags = (list3) => `<span class="tags">${list3.map((t) => `<i>${esc(t)}</i>`).join("")}</span>`;
+  var err = (errors, key) => errors[key] ? `<p class="error" role="alert">${errors[key]}</p>` : "";
+  function video(app2, exercise) {
+    const link = videoLink(app2.data, exercise);
+    const text3 = { own: "Dein Video ansehen", video: "Video ansehen", search: "Auf YouTube suchen" }[link.kind];
+    return `<a class="video" href="${esc(link.url)}" target="_blank" rel="noopener">${text3} ↗</a>`;
+  }
+  function libraryBody(app2, sheet) {
+    const custom = new Set(trainingOf(app2.data).custom.map((e) => e.id));
+    const all = allExercises(app2.data);
+    const shown = sheet.tag ? all.filter((e) => e.tags.includes(sheet.tag)) : all;
+    const chips = ["", ...TAGS].map((t) => `<button type="button" data-action="library-tag" data-tag="${t}" aria-pressed="${(sheet.tag ?? "") === t}">${t || "Alle"}</button>`).join("");
+    const rows = shown.map((e) => `<button class="exrow" data-action="exercise-info" data-id="${esc(e.id)}"><span><b>${esc(e.name)}${custom.has(e.id) ? " <small>eigene</small>" : ""}</b>${tags(e.tags)}</span>${icon.right()}</button>`).join("");
+    const cardio = sheet.section === "ausdauer";
+    const strength = `<section class="know"><h2 class="label">Komplette Workouts mit Kurzhanteln</h2><div class="card">${WORKOUTS.map((w) => `<a class="workout" href="https://www.youtube.com/watch?v=${w.id}" target="_blank" rel="noopener"><span><b>${esc(w.about)}</b><span>${VIDEO_SOURCE} · „${esc(w.title)}“</span></span><i aria-hidden="true">↗</i></a>`).join("")}</div></section>
+<h2 class="label snug">Einzelne Übungen</h2>
+<div class="chips wrap" role="group" aria-label="Körperbereich">${chips}</div>
+<div class="card">${rows || '<p class="hint pad">Keine Übung für diesen Körperbereich.</p>'}</div>
+<button type="button" class="secondary" data-action="exercise-new">Eigene Übung anlegen</button>
+<p class="hint">Bilder: free-exercise-db (gemeinfrei). Videos: YouTube-Kanal von ${VIDEO_SOURCE}.</p>`;
+    return `<div class="seg slim u-mx-s" role="group" aria-label="Bereich"><button type="button" data-action="library-section" data-section="kraft" aria-pressed="${!cardio}">Kraft</button><button type="button" data-action="library-section" data-section="ausdauer" aria-pressed="${cardio}">Ausdauer</button></div>
+${cardio ? cardioOverview() : strength}`;
+  }
+  function exercisePage(app2, sheet) {
+    const e = exerciseById(app2.data, sheet.id);
+    if (!e) return "";
+    const link = videoLink(app2.data, e);
+    const source = { own: "Dein eigener Link", video: `${VIDEO_SOURCE} · „${link.title}“`, search: "Für diese Übung ist noch kein Video hinterlegt. Der Knopf öffnet die YouTube-Suche." }[link.kind];
+    const list3 = (title, items, ordered) => items?.length ? `<section class="know"><h2 class="label">${title}</h2><${ordered ? "ol" : "ul"}>${items.map((t) => `<li>${esc(t)}</li>`).join("")}</${ordered ? "ol" : "ul"}></section>` : "";
+    const empty = !e.how?.length && !e.tips?.length ? '<p class="hint">Zu dieser Übung hast du noch keine Beschreibung hinterlegt.</p>' : "";
+    return `<div class="layer" data-action="backdrop"><div class="page" role="dialog" aria-modal="true" aria-labelledby="know-title">
+<div class="page-top"><button type="button" data-action="close">${sheet.back ? "Zurück" : "Schließen"}</button></div>
+<div class="page-title"><h1 class="title" id="know-title">${esc(e.name)}</h1>${tags(e.tags)}</div>
+<div class="page-body end">
+<div class="know-video"><a class="primary" href="${esc(link.url)}" target="_blank" rel="noopener">${link.kind === "search" ? "Auf YouTube suchen" : "Video ansehen"} ↗</a><p class="hint">${esc(source)}</p></div>
+${figure(e.id, e.name)}
+${list3("So geht die Übung", e.how, true)}${list3("Tipps", e.tips, false)}${empty}
+<button type="button" class="secondary" data-action="exercise-edit" data-id="${esc(e.id)}">${e.builtin ? "Eigenen Video-Link hinterlegen" : "Übung bearbeiten"}</button>
+</div></div></div>`;
+  }
+  function exerciseDraft(app2, id) {
+    const e = id ? exerciseById(app2.data, id) : null;
+    return { id: e?.id ?? null, builtin: Boolean(e?.builtin), name: e?.name ?? "", tags: e ? [...e.tags] : [], how: e && !e.builtin ? (e.how ?? []).join("\n") : "", tips: e && !e.builtin ? (e.tips ?? []).join("\n") : "", video: id && trainingOf(app2.data).videos[id] || "" };
+  }
+  function exerciseForm(app2, sheet) {
+    const { draft: d, errors } = sheet;
+    const chips = TAGS.map((t) => `<button type="button" data-action="exercise-tag" data-tag="${t}" aria-pressed="${d.tags.includes(t)}">${t}</button>`).join("");
+    return `<div class="layer" data-action="backdrop"><form class="page" data-form="exercise" role="dialog" aria-modal="true" aria-labelledby="ex-title" novalidate>
+<div class="page-top"><button type="button" data-action="${d.id ? "exercise-info" : "close"}" data-id="${esc(d.id ?? "")}">Zurück</button></div>
+<div class="page-title"><h1 class="title" id="ex-title">${d.builtin ? esc(d.name) : d.id ? "Übung ändern" : "Eigene Übung"}</h1></div>
+<div class="page-body">
+${d.builtin ? "" : `<div class="field"><label for="e-name">Name</label><input class="input" id="e-name" data-field="name" maxlength="60" autocomplete="off" value="${esc(d.name)}">${err(errors, "name")}</div>
+<div class="field"><span class="flabel">Körperbereiche</span><div class="chips wrap">${chips}</div>${err(errors, "tags")}</div>
+<div class="field"><label for="e-how">So geht die Übung</label><textarea class="input area" id="e-how" data-field="how" rows="4" placeholder="Ein Schritt pro Zeile">${esc(d.how)}</textarea></div>
+<div class="field"><label for="e-tips">Tipps</label><textarea class="input area" id="e-tips" data-field="tips" rows="3" placeholder="Ein Tipp pro Zeile">${esc(d.tips)}</textarea></div>`}
+<div class="field"><label for="e-video">${d.builtin ? "Eigener Link zum Video" : "Link zum Video"}</label><input class="input" id="e-video" data-field="video" inputmode="url" autocomplete="off" value="${esc(d.video)}" placeholder="https://www.youtube.com/watch?v=…">
+<p class="hint inset">${d.builtin ? "Dein Link ersetzt das mitgelieferte Video. Feld leeren, um wieder das mitgelieferte zu nutzen." : "Ohne Link führt die Übung zur YouTube-Suche."}</p>${err(errors, "video")}</div>
+${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action="exercise-delete">Übung löschen</button>' : ""}
+</div>
+<div class="page-foot"><button type="submit" class="primary">Speichern</button></div>
+</form></div>`;
+  }
+
+  // src/ui/training.js
+  var valueText = (w, r) => [w !== null ? `${fmt(w)} kg` : "", r !== null ? `${fmt(r)} Wdh.` : ""].filter(Boolean).join(" × ");
+  function planCard(app2, plan) {
+    const { exercises, sets } = planTotals(plan);
+    const last = lastSessionOf(app2.data, plan.id);
+    const supers = groupsOf(plan).filter((g) => g.length > 1).length;
+    const meta = [`${exercises} ${exercises === 1 ? "Übung" : "Übungen"}`, `${sets} Sätze`];
+    if (supers) meta.push(`${supers} ${supers === 1 ? "Supersatz" : "Supersätze"}`);
+    return `<div class="plan">
+<div class="plan-text"><b>${esc(plan.name)}</b><span>${meta.join(" · ")}</span><span>${last ? `Zuletzt am ${dayOfMonth(last.day)}. ${monthName(last.day)}` : "Noch nie trainiert"}</span>${plan.video ? `<a class="video" href="https://www.youtube.com/watch?v=${esc(plan.video)}" target="_blank" rel="noopener">Video zum Plan ↗</a>` : ""}</div>
+<div class="plan-btns"><button class="primary slim" data-action="train-start" data-id="${plan.id}">Starten</button><button class="textbtn" data-action="plan-edit" data-id="${plan.id}">Bearbeiten</button></div>
+</div>`;
+  }
+  function weekCard(app2) {
+    const { strength } = dashboardHabits(app2.data);
+    const monday = weekStart(app2.today);
+    const log = trainingLog(trainingOf(app2.data).sessions, app2.garmin?.activities).filter((x) => x.group === "kraft" && x.day >= monday && x.day <= app2.today);
+    const ticked = strength ? weekDoneCount(strength, entriesOf(app2.data, strength.id), app2.today) : 0;
+    const done = Math.max(ticked, new Set(log.map((x) => x.day)).size);
+    const goal = strength?.schedule.kind === "weekly" ? strength.schedule.times : strength?.schedule.kind === "weekdays" ? strength.schedule.days.length : 0;
+    const last = log[0];
+    return `<div class="card wcard"><div class="ktop"><p class="kbig"><b class="num">${done}${goal ? `<small> von ${goal}</small>` : ""}</b><span>Krafttrainings diese Woche</span></p>${goal ? `<p class="kgoal">${done >= goal ? "Wochenziel erreicht" : `Noch ${goal - done}`}</p>` : ""}</div>
+${goal ? `<div class="segs" aria-hidden="true">${Array.from({ length: goal }, (_, i) => `<span class="${i < done ? "on" : ""}"></span>`).join("")}</div>` : ""}
+${last ? `<p class="hint">Zuletzt: ${esc(last.title)} am ${shortDate(last.day)}</p>` : ""}</div>`;
+  }
+  function plansPart(app2) {
+    const t = trainingOf(app2.data);
+    const plans = t.plans.length ? `<div class="stack"><h2 class="label">Pläne</h2><div class="card">${t.plans.map((p) => planCard(app2, p)).join("")}</div></div>` : `<div class="empty-text top"><h2>Noch kein Trainingsplan</h2><p>Stell dir aus den Übungen einen Plan zusammen: Übungen, Sätze und Supersätze. Danach startest du ihn mit einem Tipp.</p></div>`;
+    return `${weekCard(app2)}
+${plans}
+<button class="${t.plans.length ? "textbtn" : "primary"}" data-action="plan-new">${t.plans.length ? `${icon.plus()}Neuer Plan` : "Ersten Plan anlegen"}</button>
+<div class="stack"><button class="secondary" data-action="train-free">Freies Training starten</button>
+<p class="hint u-inset">Ohne Plan: Du fügst die Übungen unterwegs hinzu und kannst am Ende einen Plan daraus speichern.</p></div>`;
+  }
+  var LOG_FILTERS = [["alle", "Alle"], ["kraft", "Kraft"], ["ausdauer", "Ausdauer"]];
+  var LOG_MAX = 60;
+  function logPart(app2) {
+    const filter = LOG_FILTERS.some(([key]) => key === app2.ui.logFilter) ? app2.ui.logFilter : "alle";
+    const all = trainingLog(trainingOf(app2.data).sessions, app2.garmin?.activities);
+    const shown = all.filter((x) => filter === "alle" || x.group === filter);
+    const seg = `<div class="seg slim u-mx-s" role="group" aria-label="Art">${LOG_FILTERS.map(([key, text3]) => `<button data-action="log-filter" data-filter="${key}" aria-pressed="${filter === key}">${text3}</button>`).join("")}</div>`;
+    if (!all.length) return `${seg}<p class="hint u-pad-m">Noch keine Aktivität. Hier stehen deine Trainings aus der App${app2.garmin?.available ? " und die Aktivitäten deiner Uhr" : ""}.</p>`;
+    if (!shown.length) return `${seg}<p class="hint u-pad-m">Keine Aktivität dieser Art.</p>`;
+    const sessions = new Map(trainingOf(app2.data).sessions.map((s) => [s.id, s]));
+    const row3 = (x) => {
+      const facts = [`${x.minutes} min`, x.source === "app" ? `${x.sets} ${x.sets === 1 ? "Satz" : "Sätze"}${x.volume ? ` · ${fmt(x.volume)} kg` : ""}` : x.heart ? `Ø ${x.heart} Puls` : ""].filter(Boolean).join(" · ");
+      const text3 = `<span><b class="when">${WD_SHORT[weekday(x.day)]} ${numericDate(x.day)} · ${x.clock}</b><span>${esc(x.title)}<i class="src">${x.source === "app" ? "App" : "Uhr"}</i></span></span><span class="num">${facts}</span>`;
+      if (x.source === "uhr") return `<div><button class="session" data-action="activity-open" data-id="${x.id}">${text3}</button></div>`;
+      const s = sessions.get(x.id);
+      const open = app2.ui.openSession === x.id;
+      const detail = !open ? "" : `<div class="session-sets">${s.sets.map((y) => `<p><span>${esc(exerciseName(app2.data, y.ex))} · Satz ${y.n}</span><b class="num">${valueText(y.w, y.r) || "ohne Werte"}</b>${y.note ? `<em>${esc(y.note)}</em>` : ""}</p>`).join("")}
+<button class="textbtn danger tight" data-action="session-delete" data-id="${s.id}">Dieses Training löschen</button></div>`;
+      return `<div><button class="session" data-action="session-open" data-id="${x.id}" aria-expanded="${open}">${text3}</button>${detail}</div>`;
+    };
+    const weeks = [];
+    for (const x of shown.slice(0, LOG_MAX)) {
+      const monday = weekStart(x.day);
+      if (weeks[weeks.length - 1]?.monday !== monday) weeks.push({ monday, rows: [] });
+      weeks[weeks.length - 1].rows.push(x);
+    }
+    const thisWeek = weekStart(app2.today);
+    return `${seg}${weeks.map((w) => `<div class="stack"><h2 class="label">${w.monday === thisWeek ? "Diese Woche" : `KW ${isoWeek(w.monday)} · ab ${numericDate(w.monday)}`}</h2><div class="card">${w.rows.map(row3).join("")}</div></div>`).join("")}
+<p class="hint u-inset">${shown.length > LOG_MAX ? `Die ${LOG_MAX} jüngsten von ${shown.length}. ` : ""}Tipp auf einen Eintrag für die Einzelheiten.</p>`;
+  }
+  var TRAIN_PARTS = [["plaene", "Pläne"], ["aktivitaeten", "Aktivitäten"], ["wissen", "Wissen"]];
+  function overview(app2) {
+    const sub = app2.route.sub || "plaene";
+    const body = sub === "aktivitaeten" ? logPart(app2) : sub === "wissen" ? libraryBody(app2, { tag: app2.ui.libraryTag, section: app2.ui.librarySection }) : plansPart(app2);
+    return `<div class="view">
+<header class="head"><p class="date">${sub === "aktivitaeten" ? "Aus der App und von der Uhr" : sub === "wissen" ? "Ausführung, Tipps und Videos" : "Kurzhanteln und Hantelbank"}</p><h1>Training</h1></header>
+<div class="body wide-gap">
+<div class="subtabs" role="group" aria-label="Teil">${TRAIN_PARTS.map(([key, text3]) => `<button data-action="go" data-route="training" data-sub="${key}" aria-pressed="${sub === key}">${text3}</button>`).join("")}</div>
+${body}
+</div></div>`;
+  }
+  function trainingCard(app2, day) {
+    const t = trainingOf(app2.data);
+    const log = trainingLog(t.sessions, app2.garmin?.activities).filter((x) => x.day === day);
+    const plan = [...t.plans].sort((a, b) => (lastSessionOf(app2.data, a.id)?.start ?? 0) - (lastSessionOf(app2.data, b.id)?.start ?? 0))[0];
+    const rows = log.map((x) => `<button class="session" data-action="${x.source === "uhr" ? "activity-open" : "go"}" ${x.source === "uhr" ? `data-id="${x.id}"` : 'data-route="training" data-sub="aktivitaeten"'}><span><b>${esc(x.title)}</b><span>${x.clock} Uhr<i class="src">${x.source === "app" ? "App" : "Uhr"}</i></span></span><span class="num">${x.minutes} min${x.heart ? ` · Ø ${x.heart}` : ""}</span></button>`).join("");
+    const next = day !== app2.today ? "" : t.active ? `<div class="plan"><div class="plan-text"><b>${esc(t.active.planName)}</b><span>Training läuft</span></div><div class="plan-btns"><button class="primary slim" data-action="go" data-route="training">Weiter</button></div></div>` : plan ? `<div class="plan"><div class="plan-text"><b>${esc(plan.name)}</b><span>${lastSessionOf(app2.data, plan.id) ? `Zuletzt am ${shortDate(lastSessionOf(app2.data, plan.id).day)}` : "Noch nie trainiert"}</span></div><div class="plan-btns"><button class="primary slim" data-action="train-start" data-id="${plan.id}">Starten</button></div></div>` : "";
+    if (!rows && !next) return "";
+    return `<section class="stack"><div class="dash-head"><h2 class="label">Training</h2><button class="textbtn" data-action="go" data-route="training">Alle Pläne</button></div><div class="card">${rows}${next}</div></section>`;
+  }
+  function setRow(app2, set, index, showName) {
+    const last = lastValues(app2.data, set.ex, set.n);
+    const noteOpen = app2.ui.openNotes.includes(index) || set.note;
+    const lastText = last ? valueText(last.w, last.r) : "";
+    return `<div class="set${set.done ? " done" : ""}">
+<div class="set-head"><p><b>Satz ${set.n}</b>${showName ? ` · ${esc(exerciseName(app2.data, set.ex))}` : ""}</p><span class="set-tools">${noteOpen ? "" : `<button class="textbtn small" data-action="set-note" data-i="${index}">Notiz</button>`}<button class="textbtn small" data-action="set-remove" data-i="${index}" aria-label="Satz ${set.n}${showName ? ` ${esc(exerciseName(app2.data, set.ex))}` : ""} entfernen">Entfernen</button></span></div>
+<div class="set-row">
+<label class="mini"><span class="sr">Gewicht in Kilogramm, Satz ${set.n}</span><input data-set="${index}" data-k="w" inputmode="decimal" autocomplete="off" value="${set.w === null ? "" : fmt(set.w)}" placeholder="${last?.w != null ? fmt(last.w) : ""}"><span aria-hidden="true">kg</span></label>
+<label class="mini"><span class="sr">Wiederholungen, Satz ${set.n}</span><input data-set="${index}" data-k="r" inputmode="numeric" autocomplete="off" value="${set.r === null ? "" : fmt(set.r)}" placeholder="${last?.r != null ? fmt(last.r) : ""}"><span aria-hidden="true">Wdh.</span></label>
+<button class="check${set.done ? " on" : ""}" data-action="set-done" data-i="${index}" aria-pressed="${set.done}" aria-label="Satz ${set.n} ${set.done ? "erledigt, zurücknehmen" : "abhaken"}">${icon.check()}</button>
+</div>
+${noteOpen ? `<label><span class="sr">Notiz zu Satz ${set.n}</span><input class="input slim" data-set="${index}" data-k="note" maxlength="200" autocomplete="off" value="${esc(set.note)}" placeholder="${last?.note ? esc(last.note) : "Notiz zu diesem Satz"}"></label>` : ""}
+${lastText || last?.note ? `<p class="last">Letztes Mal${last.day ? `, ${dayOfMonth(last.day)}. ${monthName(last.day)}` : ""}: ${lastText || "ohne Werte"}${last.note ? ` · ${esc(last.note)}` : ""}</p>` : ""}
+</div>`;
+  }
+  function active(app2, session) {
+    const sum2 = sessionSummary(session);
+    const groups = [];
+    session.sets.forEach((set, index) => {
+      var _a;
+      (groups[_a = set.g] ?? (groups[_a] = [])).push({ set, index });
+    });
+    const plan = planById(app2.data, session.planId);
+    const planned = new Set((plan?.items ?? []).map((item) => item.exerciseId));
+    const changed = Boolean(plan) && sessionChanges(app2.data).changed;
+    const cards = groups.filter(Boolean).map((rows) => {
+      var _a;
+      const g = rows[0].set.g;
+      const ids = [...new Set(rows.map((r) => r.set.ex))];
+      const isSuper = ids.length > 1;
+      const isNew = Boolean(plan) && ids.some((id) => !planned.has(id));
+      const head = ids.map((id) => {
+        const exercise = exerciseById(app2.data, id);
+        const name = exerciseName(app2.data, id);
+        return `<div class="ex-head"><div class="ex-title"><b>${esc(name)}</b><button class="iconbtn" data-action="ex-remove" data-id="${esc(id)}" data-g="${g}" aria-label="${esc(name)} aus diesem Training entfernen">${icon.trash()}</button></div>${exercise ? `${tags(exercise.tags)}<div class="ex-links"><button class="video" data-action="exercise-info" data-id="${esc(id)}">Ausführung und Tipps</button>${video(app2, exercise)}</div>` : ""}</div>`;
+      }).join("");
+      const badge = isNew ? '<p class="super">Neu in diesem Training</p>' : "";
+      const more = (id) => rows.filter((r) => r.set.ex === id).length >= MAX_SETS ? "" : `<button class="textbtn small" data-action="set-add" data-id="${esc(id)}" data-g="${g}">${icon.plus(16)}Satz${isSuper ? ` ${esc(exerciseName(app2.data, id))}` : ""}</button>`;
+      const adders = `<div class="set-adders">${ids.map(more).join("")}</div>`;
+      if (!isSuper) return `<section class="card group${isNew ? " newcard" : ""}">${badge}${head}${rows.map((r) => setRow(app2, r.set, r.index, false)).join("")}${adders}</section>`;
+      const rounds = [];
+      for (const r of rows) (rounds[_a = r.set.n] ?? (rounds[_a] = [])).push(r);
+      const boxes = rounds.filter(Boolean).map((round2) => `<div class="round"><p class="round-label">Runde ${round2[0].set.n}</p>${round2.map((r) => setRow(app2, r.set, r.index, true)).join("")}</div>`).join("");
+      return `<section class="card group supercard">${badge}<p class="super">Supersatz · ${ids.length} Übungen im Wechsel</p>${head}${boxes}${adders}</section>`;
+    }).join("");
+    const empty = session.sets.length ? "" : `<p class="hint pad">${session.planId ? "In diesem Training ist keine Übung mehr. Füg eine hinzu oder brich das Training ab." : "Freies Training: Füg die erste Übung hinzu. Am Ende kannst du daraus einen Plan speichern."}</p>`;
+    const foot = app2.ui.trainConfirm ? `<div class="confirm"><p>Training abbrechen? Die Eingaben dieses Trainings gehen verloren.</p><button class="secondary danger" data-action="train-cancel-yes">Training verwerfen</button><button class="secondary" data-action="train-cancel-no">Weiter trainieren</button></div>` : `<button class="primary" data-action="train-finish"${session.sets.length ? "" : " disabled"}>Training abschließen</button><button class="textbtn center" data-action="train-cancel">Abbrechen</button>`;
+    return `<div class="view">
+<header class="head train-head"><p class="date">Training läuft · ${sum2.sets} von ${sum2.total} Sätzen${changed ? " · Plan geändert" : ""}</p>
+<div class="head-row"><h1 class="title">${esc(session.planName)}</h1><p class="timer num" id="timer" role="timer" aria-label="Dauer">${clock(Date.now() - session.start)}</p></div>
+<div class="track" aria-hidden="true"><div style="width:${sum2.total ? Math.round(sum2.sets / sum2.total * 100) : 0}%"></div></div></header>
+<div class="body train-body">${cards}${empty}<button class="addbtn" data-action="ex-add">${icon.plus()}Übung hinzufügen</button><div class="stack train-foot">${foot}</div></div></div>`;
+  }
+  function trainingView(app2) {
+    const session = trainingOf(app2.data).active;
+    return session ? active(app2, session) : overview(app2);
+  }
+  function addExerciseSheet(app2, sheet) {
+    const session = trainingOf(app2.data).active;
+    if (!session) return "";
+    const all = allExercises(app2.data);
+    const shown = sheet.tag ? all.filter((e) => e.tags.includes(sheet.tag)) : all;
+    const chips = ["", ...TAGS].map((t) => `<button type="button" data-action="ex-add-tag" data-tag="${t}" aria-pressed="${(sheet.tag ?? "") === t}">${t || "Alle"}</button>`).join("");
+    const rows = shown.map((e) => `<button type="button" class="exrow choose" data-action="ex-add-pick" data-id="${esc(e.id)}" aria-pressed="${sheet.exerciseId === e.id}"><span><b>${esc(e.name)}</b>${tags(e.tags)}</span><i class="radio-dot" aria-hidden="true">${icon.check(14)}</i></button>`).join("");
+    const lastSet = session.sets[session.sets.length - 1];
+    const picked = exerciseById(app2.data, sheet.exerciseId);
+    const superset = !lastSet ? "" : `<button type="button" class="toggle" data-action="ex-add-super" aria-pressed="${sheet.superset}"><i aria-hidden="true"></i>Als Supersatz mit „${esc(exerciseName(app2.data, lastSet.ex))}“</button>`;
+    return `<div class="layer" data-action="backdrop"><form class="page" data-form="ex-add" role="dialog" aria-modal="true" aria-labelledby="exadd-title" novalidate>
+<div class="page-top"><button type="button" data-action="close">Abbrechen</button></div>
+<div class="page-title"><h1 class="title" id="exadd-title">Übung hinzufügen</h1><p class="date plain">${esc(session.planName)} · kommt ans Ende des Trainings</p></div>
+<div class="page-body">
+<div class="chips wrap" role="group" aria-label="Körperbereich">${chips}</div>
+<div class="card">${rows || '<p class="hint pad">Keine Übung für diesen Körperbereich.</p>'}</div>
+</div>
+<div class="page-foot stack">
+<div class="stepper small"><button type="button" data-action="ex-add-sets" data-step="-1" aria-label="Weniger Sätze"${sheet.sets <= 1 ? " disabled" : ""}>${icon.minus()}</button><p><b>${sheet.sets}</b> ${sheet.sets === 1 ? "Satz" : "Sätze"}</p><button type="button" data-action="ex-add-sets" data-step="1" aria-label="Mehr Sätze"${sheet.sets >= MAX_SETS ? " disabled" : ""}>${icon.plus()}</button></div>
+${superset}
+<button type="submit" class="primary"${picked ? "" : " disabled"}>${picked ? `${esc(picked.name)} hinzufügen` : "Übung wählen"}</button>
+</div>
+</form></div>`;
+  }
+  function removeExerciseSheet(app2, sheet) {
+    const session = trainingOf(app2.data).active;
+    if (!session) return "";
+    const name = exerciseName(app2.data, sheet.exerciseId);
+    const done = session.sets.filter((s) => s.ex === sheet.exerciseId && s.g === sheet.g && (s.done || s.w !== null || s.r !== null));
+    const lost = !done.length ? "<p>Für diese Übung ist noch nichts eingetragen.</p>" : `<p>${done.length === 1 ? "1 eingetragener Satz geht" : `${done.length} eingetragene Sätze gehen`} verloren:</p>${done.map((s) => `<p class="hint">Satz ${s.n} · ${valueText(s.w, s.r) || "ohne Werte"}</p>`).join("")}`;
+    return `<div class="layer" data-action="backdrop"><div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="exrm-title">
+<div class="grab" aria-hidden="true"></div>
+<div class="sheet-head"><h1 id="exrm-title">${esc(name)} entfernen?</h1><p class="date">Nur aus diesem Training</p></div>
+<div class="card infobox">${lost}</div>
+<p class="hint u-inset">Ob die Übung auch aus dem Plan verschwindet, entscheidest du beim Abschließen.</p>
+<button type="button" class="secondary danger" data-action="ex-remove-yes">Übung entfernen</button>
+<button type="button" class="secondary" data-action="close">Doch nicht</button>
+</div></div>`;
+  }
+  function finishSheet(app2, sheet) {
+    const session = trainingOf(app2.data).active;
+    if (!session) return "";
+    const sum2 = sessionSummary(session);
+    const c = sessionChanges(app2.data);
+    const plan = planById(app2.data, session.planId);
+    const setsText = (n) => `${n} ${n === 1 ? "Satz" : "Sätze"}`;
+    const lines2 = [
+      ...c.added.map((x) => `<p class="chg add">${icon.plus(16)}<span>${esc(exerciseName(app2.data, x.exerciseId))} · ${setsText(x.sets)}</span></p>`),
+      ...c.removed.map((x) => `<p class="chg del">${icon.minus(16)}<span>${esc(exerciseName(app2.data, x.exerciseId))} · ${setsText(x.sets)}</span></p>`),
+      ...c.resized.map((x) => `<p class="chg">${x.to > x.from ? icon.up(16) : icon.down(16)}<span>${esc(exerciseName(app2.data, x.exerciseId))} · ${setsText(x.to)} statt ${x.from}</span></p>`)
+    ].join("");
+    const option = (mode, title, text3, extra = "") => `<div class="option${sheet.mode === mode ? " on" : ""}"><button type="button" data-action="finish-mode" data-mode="${mode}" aria-pressed="${sheet.mode === mode}"><i class="radio-dot ring" aria-hidden="true"></i><span><b>${title}</b><span>${text3}</span></span></button>${sheet.mode === mode ? extra : ""}</div>`;
+    const nameField = `<div class="field"><label class="sr" for="fin-name">Name des neuen Plans</label><input class="input" id="fin-name" data-field="name" maxlength="60" autocomplete="off" value="${esc(sheet.name)}">${sheet.error ? `<p class="error" role="alert">${sheet.error}</p>` : ""}</div>`;
+    const planName = esc(session.planName);
+    const submit = { once: "Training abschließen", update: "Abschließen und Plan ändern", new: "Abschließen und Plan speichern" }[sheet.mode];
+    return `<div class="layer" data-action="backdrop"><form class="sheet" data-form="finish" role="dialog" aria-modal="true" aria-labelledby="fin-title" novalidate>
+<div class="grab" aria-hidden="true"></div>
+<div class="sheet-head"><h1 id="fin-title">Training abschließen</h1><p class="date">${planName} · ${sum2.minutes} Minuten · ${sum2.sets} ${sum2.sets === 1 ? "Satz" : "Sätze"}</p></div>
+<div class="field"><span class="flabel">${plan ? "Was du heute geändert hast" : "Was du trainiert hast"}</span><div class="card infobox">${lines2}</div></div>
+<div class="field"><span class="flabel">${plan ? "Was soll mit dem Plan passieren?" : "Soll daraus ein Plan werden?"}</span>
+${option("once", "Nur dieses Mal", plan ? `Der Plan „${planName}“ bleibt, wie er war.` : "Das Training wird gespeichert, ein Plan entsteht nicht.")}
+${plan ? option("update", "Plan dauerhaft ändern", `„${planName}“ hat ab dem nächsten Training diese Übungen.`) : ""}
+${option("new", plan ? "Als neuen Plan speichern" : "Als Plan speichern", plan ? `„${planName}“ bleibt, der geänderte Ablauf kommt als eigener Plan dazu.` : "Diese Übungen und Sätze kannst du dann beim nächsten Mal mit einem Tipp starten.", nameField)}
+</div>
+<button type="submit" class="primary">${submit}</button>
+<button type="button" class="secondary" data-action="close">Weiter trainieren</button>
+</form></div>`;
+  }
+  function planDraft(app2, plan) {
+    if (plan) return { ...plan, items: plan.items.map((i) => ({ ...i })) };
+    const kraft = app2.data.habits.find((h) => /kraft/i.test(h.name));
+    return { id: null, name: "", habitId: kraft?.id ?? "", items: [{ exerciseId: "", sets: 3, link: false }] };
+  }
+  function exerciseSelect(app2, item, i) {
+    const all = allExercises(app2.data);
+    const byTag = TAGS.map((tag) => [tag, all.filter((e) => e.tags[0] === tag)]).filter(([, list3]) => list3.length);
+    const known2 = all.some((e) => e.id === item.exerciseId);
+    return `<select class="input" aria-label="Übung ${i + 1}" data-change="plan-ex" data-i="${i}">
+<option value=""${item.exerciseId ? "" : " selected"}>Übung wählen …</option>
+${item.exerciseId && !known2 ? `<option value="${esc(item.exerciseId)}" selected>Gelöschte Übung</option>` : ""}
+${byTag.map(([tag, list3]) => `<optgroup label="${tag}">${list3.map((e) => `<option value="${esc(e.id)}"${e.id === item.exerciseId ? " selected" : ""}>${esc(e.name)}</option>`).join("")}</optgroup>`).join("")}
+</select>`;
+  }
+  function planForm(app2, sheet) {
+    const { draft: d, errors } = sheet;
+    const itemHtml = d.items.map((item, i) => {
+      const exercise = exerciseById(app2.data, item.exerciseId);
+      const last = i === d.items.length - 1;
+      const linkedAbove = i > 0 && d.items[i - 1].link;
+      return `<div class="pitem${linkedAbove ? " linked" : ""}">
+${exerciseSelect(app2, item, i)}
+${exercise ? tags(exercise.tags) : ""}
+<div class="pitem-row">
+<div class="stepper small"><button type="button" data-action="plan-sets" data-i="${i}" data-step="-1" aria-label="Weniger Sätze"${item.sets <= 1 ? " disabled" : ""}>${icon.minus()}</button><p><b>${item.sets}</b> ${item.sets === 1 ? "Satz" : "Sätze"}</p><button type="button" data-action="plan-sets" data-i="${i}" data-step="1" aria-label="Mehr Sätze"${item.sets >= 10 ? " disabled" : ""}>${icon.plus()}</button></div>
+<button type="button" class="iconbtn" data-action="plan-move" data-i="${i}" data-step="-1" aria-label="Nach oben"${i === 0 ? " disabled" : ""}>${icon.up()}</button>
+<button type="button" class="iconbtn" data-action="plan-move" data-i="${i}" data-step="1" aria-label="Nach unten"${last ? " disabled" : ""}>${icon.down()}</button>
+<button type="button" class="textbtn danger narrow" data-action="plan-drop" data-i="${i}">Entfernen</button>
+</div>
+${last ? "" : `<button type="button" class="toggle" data-action="plan-link" data-i="${i}" aria-pressed="${item.link}"><i aria-hidden="true"></i>Supersatz mit der nächsten Übung</button>`}
+</div>`;
+    });
+    const boxes = [];
+    d.items.forEach((item, i) => {
+      if (i > 0 && d.items[i - 1].link) boxes[boxes.length - 1].push(itemHtml[i]);
+      else boxes.push([itemHtml[i]]);
+    });
+    const items = boxes.map((box) => box.length > 1 ? `<div class="superbox"><p class="super">Supersatz · ${box.length} Übungen im Wechsel</p>${box.join("")}</div>` : box[0]).join("");
+    const habits = app2.data.habits.map((h) => `<option value="${h.id}"${h.id === d.habitId ? " selected" : ""}>${esc(h.name)}</option>`).join("");
+    const remove = !d.id ? "" : sheet.confirmDelete ? `<div class="confirm"><p>Plan „${esc(d.name)}“ löschen? Die bisherigen Trainings bleiben im Verlauf.</p><button type="button" class="secondary danger" data-action="plan-delete-yes">Plan löschen</button><button type="button" class="secondary" data-action="plan-delete-no">Doch nicht</button></div>` : '<button type="button" class="textbtn danger" data-action="plan-delete-ask">Plan löschen</button>';
+    return `<div class="layer" data-action="backdrop"><form class="page" data-form="plan" role="dialog" aria-modal="true" aria-labelledby="plan-title" novalidate>
+<div class="page-top"><button type="button" data-action="close">Abbrechen</button></div>
+<div class="page-title"><h1 class="title" id="plan-title">${d.id ? "Plan bearbeiten" : "Neuer Trainingsplan"}</h1></div>
+<div class="page-body">
+<div class="field"><label for="p-name">Name</label><input class="input" id="p-name" data-field="name" maxlength="60" autocomplete="off" value="${esc(d.name)}" placeholder="z. B. Oberkörper">${err(errors, "name")}</div>
+<div class="field"><span class="flabel">Übungen und Sätze</span><div class="pitems">${items}</div>${err(errors, "items")}
+<div class="plan-add"><button type="button" class="textbtn" data-action="plan-add">${icon.plus()}Übung hinzufügen</button>
+${d.items.length ? `<button type="button" class="textbtn" data-action="plan-add-super">${icon.plus()}Als Supersatz anhängen</button>` : ""}</div>
+<p class="hint inset">Supersatz: Die Übungen wechseln sich Satz für Satz ab, zum Beispiel Bankdrücken 1, Rudern 1, Bankdrücken 2, Rudern 2. Du kannst auch mehr als zwei Übungen verbinden.</p></div>
+<div class="field"><label for="p-habit">Beim Abschluss abhaken</label><select class="input" id="p-habit" data-change="plan-habit"><option value="">Nichts abhaken</option>${habits}</select></div>
+${remove}
+</div>
+<div class="page-foot"><button type="submit" class="primary">Plan speichern</button></div>
+</form></div>`;
+  }
+
   // src/ui/heute.js
   var MANY = 8;
-  function row(app2, habit) {
+  function row2(app2, habit) {
     const day = app2.ui.day;
     const entries = entriesOf(app2.data, habit.id);
     const done = doneOn(habit, entries, day);
@@ -3142,7 +3562,7 @@ ${tab === "sprints" ? sprintList(app2, habit, entries) : noteList(app2, habit, e
     const bar = amount3 && !done ? `<div class="bar" aria-hidden="true"><div style="width:${Math.round(fractionOn(habit, entries, day) * 100)}%"></div></div>` : "";
     return `<div class="row">
 <div class="row-main">
-<button class="row-name" data-action="open" data-id="${habit.id}"><span>${esc(habit.name)}</span>${icon.right()}</button>
+<button class="row-name" data-action="open" data-id="${habit.id}"><span>${esc(habit.name)}</span>${icon.right()}</button>${entries[day]?.g ? '<span class="badge">von der Uhr</span>' : ""}
 <p class="meta">${value}${esc(tail)}</p>${bar}
 </div>
 <button class="check${done ? " on" : ""}" data-action="toggle" data-id="${habit.id}" data-day="${day}" aria-pressed="${done}" aria-label="${esc(habit.name)} ${done ? "erledigt, zurücknehmen" : "abhaken"}">${icon.check()}</button>
@@ -3161,7 +3581,7 @@ ${tab === "sprints" ? sprintList(app2, habit, entries) : noteList(app2, habit, e
 <button class="primary" data-action="new">Erste Gewohnheit anlegen</button>
 </div>`;
   }
-  function list(app2) {
+  function list2(app2) {
     const { open, done, total } = todayList(app2.data, app2.ui.day);
     if (!total) {
       return `<p class="hint u-pad-m">An diesem Tag steht nichts an.</p>
@@ -3169,9 +3589,9 @@ ${tab === "sprints" ? sprintList(app2, habit, entries) : noteList(app2, habit, e
     }
     const many = total > MANY;
     const folded = many && !app2.ui.showDone;
-    const doneBlock = !done.length ? "" : folded ? `<div class="card"><button class="fold" data-action="fold" aria-expanded="false"><span class="fold-left"><span class="dot-done">${icon.check(14)}</span>${done.length} erledigt</span><span class="fold-right">Anzeigen${icon.down()}</span></button></div>` : `<h2 class="label">Erledigt${many ? ` · ${done.length}` : ""}</h2><div class="card">${done.map((h) => row(app2, h)).join("")}${many ? `<button class="fold" data-action="fold" aria-expanded="true"><span class="fold-left">Erledigte einklappen</span><span class="fold-right">${icon.up()}</span></button>` : ""}</div>`;
+    const doneBlock = !done.length ? "" : folded ? `<div class="card"><button class="fold" data-action="fold" aria-expanded="false"><span class="fold-left"><span class="dot-done">${icon.check(14)}</span>${done.length} erledigt</span><span class="fold-right">Anzeigen${icon.down()}</span></button></div>` : `<h2 class="label">Erledigt${many ? ` · ${done.length}` : ""}</h2><div class="card">${done.map((h) => row2(app2, h)).join("")}${many ? `<button class="fold" data-action="fold" aria-expanded="true"><span class="fold-left">Erledigte einklappen</span><span class="fold-right">${icon.up()}</span></button>` : ""}</div>`;
     return `<div class="stack${many ? " dense" : ""}">
-${open.length ? `<h2 class="label">Offen${many ? ` · ${open.length}` : ""}</h2><div class="card">${open.map((h) => row(app2, h)).join("")}</div>` : ""}
+${open.length ? `<h2 class="label">Offen${many ? ` · ${open.length}` : ""}</h2><div class="card">${open.map((h) => row2(app2, h)).join("")}</div>` : ""}
 ${doneBlock}
 </div>
 <button class="textbtn" data-action="new">${icon.plus()}Neue Gewohnheit</button>`;
@@ -3226,6 +3646,24 @@ ${rows}
 <p class="hint">${count === 1 ? "1 kompletter Tag" : `${count} komplette Tage`} im ${monthName(app2.ui.day)}. Abgehakt wird links, das Raster zeigt den Monat.</p>
 </section>`;
   }
+  function dayTiles(app2, done, total) {
+    const day = app2.ui.day;
+    const tiles = [];
+    if (total) tiles.push(`<div class="htile"><span>Erledigt</span><b class="num">${done}</b><small>von ${total}</small></div>`);
+    if (app2.kcal?.ready) {
+      const { diary } = app2.kcal.store;
+      const eaten = sum(entriesOn(diary, day)).kcal;
+      const goal = targetOn(diary, day)?.kcal;
+      tiles.push(`<button class="htile" data-action="essen-day" data-day="${day}"><span>Kalorien</span><b class="num">${kcal(eaten)}</b><small class="num">${goal ? `von ${kcal(goal)}` : "kein Ziel"}</small></button>`);
+    }
+    const { steps } = dashboardHabits(app2.data);
+    if (steps) {
+      const value = entriesOf(app2.data, steps.id)[day]?.v ?? 0;
+      tiles.push(`<button class="htile" data-action="open" data-id="${steps.id}"><span>Schritte</span><b class="num">${fmt(value)}</b><small class="num">${steps.target ? `von ${fmt(steps.target)}` : ""}</small></button>`);
+    }
+    return tiles.length > 1 ? `<div class="htiles n${tiles.length}">${tiles.join("")}</div>` : "";
+  }
+  var hub = (app2) => `${foodCard(app2, app2.ui.day)}${trainingCard(app2, app2.ui.day)}`;
   function heute(app2) {
     const { data: data2, today: today2 } = app2;
     const day = app2.ui.day;
@@ -3233,7 +3671,7 @@ ${rows}
     const title = isToday ? "Heute" : WD_LONG[weekday(day)];
     const sub = isToday ? longDate(day) : `${dayOfMonth(day)}. ${monthLabel(day)}${day < today2 ? " · vergangen" : " · kommt noch"}`;
     if (!data2.habits.length) {
-      return `<div class="view"><header class="head"><p class="date">${longDate(today2)}</p><h1>Heute</h1></header><div class="body">${emptyState2()}</div></div>`;
+      return `<div class="view"><header class="head"><p class="date">${longDate(today2)}</p><h1>Heute</h1></header><div class="body">${emptyState2()}${hub(app2)}</div></div>`;
     }
     const { done, total } = todayList(data2, day);
     return `<div class="view split">
@@ -3243,7 +3681,7 @@ ${rows}
 <div class="head-row"><h1>${title}</h1>${total ? `<p class="count">${done.length} von ${total} erledigt</p>` : ""}</div>
 ${total ? progress(done.length, total) : ""}
 </header>
-<div class="body">${picker(app2)}${list(app2)}</div>
+<div class="body">${picker(app2)}${dayTiles(app2, done.length, total)}${list2(app2)}${hub(app2)}</div>
 </div>
 ${matrix(app2)}
 </div>`;
@@ -3339,7 +3777,7 @@ ${matrix(app2)}
       choiceNew: ""
     };
   }
-  var err = (errors, key) => errors[key] ? `<p class="error" role="alert">${errors[key]}</p>` : "";
+  var err2 = (errors, key) => errors[key] ? `<p class="error" role="alert">${errors[key]}</p>` : "";
   var CARDIO_CHOICE = { label: "Art", options: ["Crosstrainer", "Laufband gehen", "Rudern", "Radfahren", "Cardio allgemein"] };
   function choiceSection(d, errors) {
     const toggle2 = `<button type="button" class="toggle" data-action="draft-choice" aria-pressed="${d.choiceOn}"><i aria-hidden="true"></i>Beim Eintragen eine Auswahl abfragen</button>`;
@@ -3351,7 +3789,7 @@ ${matrix(app2)}
 <div class="field"><span class="flabel">Einträge der Liste</span>
 ${rows ? `<div class="card">${rows}</div>` : ""}
 ${full ? "" : `<div class="addrow"><label class="sr" for="f-choice-new">Neuer Eintrag</label><input class="input" id="f-choice-new" data-field="choiceNew" maxlength="40" autocomplete="off" value="${esc(d.choiceNew)}" placeholder="Neuer Eintrag"><button type="button" class="secondary" data-action="draft-choice-add">Hinzufügen</button></div>`}
-${err(errors, "choice")}
+${err2(errors, "choice")}
 <p class="hint u-inset">Entfernst du einen Eintrag, bleiben alte Einträge damit erhalten.</p></div>`;
   }
   function choiceField(habit, sheet) {
@@ -3378,7 +3816,7 @@ ${err(errors, "choice")}
     const amount3 = d.type !== "amount" ? "" : `<div><div class="pair">
 <div class="field"><label for="f-target">Ziel pro Tag</label><input class="input" id="f-target" data-field="target" inputmode="decimal" autocomplete="off" value="${esc(d.target)}"></div>
 <div class="field"><label for="f-unit">Einheit</label><input class="input" id="f-unit" data-field="unit" autocomplete="off" maxlength="20" value="${esc(d.unit)}" placeholder="Minuten"></div>
-</div>${err(errors, "target")}${err(errors, "unit")}</div>`;
+</div>${err2(errors, "target")}${err2(errors, "unit")}</div>`;
     const actions2 = !editing ? "" : sheet.confirmDelete ? `<div class="confirm"><p>„${esc(habit.name)}“ mit allen Einträgen löschen? Das lässt sich nicht zurücknehmen.</p>
 <button type="button" class="secondary danger" data-action="delete-yes">Endgültig löschen</button>
 <button type="button" class="secondary" data-action="delete-no">Doch nicht</button></div>` : `<div class="card">
@@ -3388,10 +3826,10 @@ ${err(errors, "choice")}
 <div class="page-top"><button type="button" data-action="close">Abbrechen</button></div>
 <div class="page-title"><h1 class="title" id="form-title">${editing ? "Bearbeiten" : "Neue Gewohnheit"}</h1></div>
 <div class="page-body">
-<div class="field"><label for="f-name">Name</label><input class="input" id="f-name" data-field="name" autocomplete="off" maxlength="80" value="${esc(d.name)}" placeholder="z. B. 30 min lesen">${err(errors, "name")}</div>
+<div class="field"><label for="f-name">Name</label><input class="input" id="f-name" data-field="name" autocomplete="off" maxlength="80" value="${esc(d.name)}" placeholder="z. B. 30 min lesen">${err2(errors, "name")}</div>
 <div class="field"><span class="flabel">Art</span><div class="seg"><button type="button" data-action="draft-type" data-type="check" aria-pressed="${d.type === "check"}">Abhaken</button><button type="button" data-action="draft-type" data-type="amount" aria-pressed="${d.type === "amount"}">Menge</button></div></div>
 ${amount3}
-<div class="field"><span class="flabel">Rhythmus</span><div class="card">${radio("daily", "Täglich")}${radio("weekdays", "An bestimmten Wochentagen")}${days}${radio("weekly", "Mehrmals pro Woche")}${times}</div>${err(errors, "schedule")}</div>
+<div class="field"><span class="flabel">Rhythmus</span><div class="card">${radio("daily", "Täglich")}${radio("weekdays", "An bestimmten Wochentagen")}${days}${radio("weekly", "Mehrmals pro Woche")}${times}</div>${err2(errors, "schedule")}</div>
 ${choiceSection(d, errors)}
 ${actions2}
 </div>
@@ -3401,7 +3839,7 @@ ${actions2}
   function amountSheet(app2, sheet) {
     const habit = getHabit(app2.data, sheet.habitId);
     if (!habit) return "";
-    const target = targetOn(habit, sheet.day);
+    const target = targetOn2(habit, sheet.day);
     const [small, big] = quickSteps(target);
     const when = sheet.day === app2.today ? `Heute, ${shortDate(sheet.day)}` : shortDate(sheet.day);
     return `<div class="layer" data-action="backdrop"><form class="sheet" data-form="amount" role="dialog" aria-modal="true" aria-labelledby="amount-title" novalidate>
@@ -3472,11 +3910,11 @@ ${sheet.had ? '<button type="button" class="secondary danger" data-action="note-
 <div class="page-body">
 <div class="field"><label for="f-days">Dauer</label>
 <div class="chips four">${[7, 14, 21, 30].map(chip).join("")}</div>
-<div class="inline"><input id="f-days" data-field="len" inputmode="numeric" autocomplete="off" value="${esc(d.len)}"><p>Tage</p></div>${err(errors, "days")}</div>
+<div class="inline"><input id="f-days" data-field="len" inputmode="numeric" autocomplete="off" value="${esc(d.len)}"><p>Tage</p></div>${err2(errors, "days")}</div>
 <div class="field"><span class="flabel">Start</span><div class="seg">${mode("heute", "Heute")}${mode("morgen", "Morgen")}${mode("datum", "Datum")}</div>
-${d.startMode === "datum" ? `<input class="input" type="date" aria-label="Startdatum" data-field="date" min="${app2.today}" value="${esc(d.date)}">` : ""}${err(errors, "start")}</div>
-${amount3 ? `<div class="field"><label for="f-starget">Ziel im Sprint</label><div class="inline"><input id="f-starget" data-field="target" inputmode="decimal" autocomplete="off" value="${esc(d.target)}"><p>${esc(habit.unit)} · sonst ${fmt(habit.target)}</p></div>${err(errors, "target")}</div>` : ""}
-<div class="field"><span class="flabel">Rhythmus im Sprint</span><div class="card">${radio("daily", "Jeden Tag")}${radio("weekdays", "An bestimmten Wochentagen")}${dayCells}${radio("weekly", "Mehrmals pro Woche")}${times}${radio("same", `Wie sonst, ${scheduleLabel(habit)}`)}</div>${err(errors, "schedule")}</div>
+${d.startMode === "datum" ? `<input class="input" type="date" aria-label="Startdatum" data-field="date" min="${app2.today}" value="${esc(d.date)}">` : ""}${err2(errors, "start")}</div>
+${amount3 ? `<div class="field"><label for="f-starget">Ziel im Sprint</label><div class="inline"><input id="f-starget" data-field="target" inputmode="decimal" autocomplete="off" value="${esc(d.target)}"><p>${esc(habit.unit)} · sonst ${fmt(habit.target)}</p></div>${err2(errors, "target")}</div>` : ""}
+<div class="field"><span class="flabel">Rhythmus im Sprint</span><div class="card">${radio("daily", "Jeden Tag")}${radio("weekdays", "An bestimmten Wochentagen")}${dayCells}${radio("weekly", "Mehrmals pro Woche")}${times}${radio("same", `Wie sonst, ${scheduleLabel(habit)}`)}</div>${err2(errors, "schedule")}</div>
 ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><span>${days} ${days === 1 ? "Tag" : "Tage"} lang ${what}. Danach gilt wieder ${scheduleLabel(habit)}.</span></div>` : ""}
 </div>
 <div class="page-foot"><button type="submit" class="primary">Sprint starten</button></div>
@@ -3499,6 +3937,51 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
 <p class="hint u-inset">Für ein neues Gerät: Wähle eine Datei, die du in dieser App exportiert hast.</p></div>
 <p class="hint u-inset">Deine Daten bleiben auf diesem Gerät.</p>
 </div></div></main></div>`;
+  }
+
+  // src/ui/activity-view.js
+  var ZONE_NAMES = ["Aufwärmen", "Leicht", "Aerob", "Schwelle", "Maximum"];
+  function zonesBlock(a) {
+    const zones = heartZones(a);
+    if (!zones.length) return "";
+    const rows = [...zones].reverse().map((z) => `<div class="zrow z${z.zone}"><p><b>Zone ${z.zone}</b><span>${ZONE_NAMES[z.zone - 1]}</span></p><div class="track" aria-hidden="true"><div style="width:${Math.round(z.share * 100)}%"></div></div><p class="num">${clock2(z.seconds)} · ${Math.round(z.share * 100)} %</p></div>`).join("");
+    return `<div class="stack"><h2 class="label">Zeit in Pulsbereichen</h2><div class="card zones-card">${rows}</div></div>`;
+  }
+  function heartBlock(a, sheet) {
+    if (sheet.series?.length >= 2) return `<div class="stack"><h2 class="label">Pulsverlauf</h2><div class="card hcard">${heartLine(sheet.series, `Pulsverlauf am ${shortDate(activityDay(a))}`)}</div></div>`;
+    const text3 = { loading: "Pulsverlauf wird geladen …", error: "Der Pulsverlauf konnte gerade nicht geladen werden.", none: "Für diese Aktivität gibt es keinen Pulsverlauf." }[sheet.heart];
+    return text3 ? `<p class="hint u-inset" role="status">${text3}</p>` : "";
+  }
+  function activityRow(a) {
+    const counts = activityCounts(a);
+    const facts = [a.duration ? clock2(a.duration) : "", a.averageHR ? `Ø ${Math.round(a.averageHR)} S/min` : "", a.distance ? `${(a.distance / 1e3).toLocaleString("de-DE", { maximumFractionDigits: 1 })} km` : ""].filter(Boolean).join(" · ");
+    return `<button class="arow" data-action="activity-open" data-id="${a.id}"><span class="arow-main"><b>${esc(typeName(a.type))}</b><span>${shortDate(activityDay(a))} · ${activityClock(a)} Uhr${counts ? "" : " · wird nicht gezählt"}</span></span><span class="arow-side num">${facts}</span>${icon.right()}</button>`;
+  }
+  function activitySheet(app2, sheet) {
+    const a = (app2.garmin?.activities ?? []).find((x) => x.id === sheet.id);
+    if (!a) {
+      return `<div class="layer" data-action="backdrop"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="act-title"><div class="grab" aria-hidden="true"></div>
+<div class="sheet-head"><h1 id="act-title">Aktivität</h1></div><p class="hint">Diese Aktivität ist auf diesem Gerät nicht mehr gespeichert. Gleiche Garmin neu ab.</p>
+<button type="button" class="secondary" data-action="close">Schließen</button></div></div>`;
+    }
+    const counts = activityCounts(a);
+    const countsText = counts === "kraft" ? "Zählt als Krafttraining" : counts ? `Zählt bei Ausdauer als ${esc(counts)}` : "Wird in der App nicht gezählt";
+    const name = a.activityName && a.activityName !== typeName(a.type) ? `<p class="hint">${esc(a.activityName)}${a.locationName ? ` · ${esc(a.locationName)}` : ""}</p>` : "";
+    const top = [a.duration ? [clock2(a.duration).replace(/ (min|h)$/, ""), "Dauer"] : null, a.averageHR ? [Math.round(a.averageHR), "Ø Puls"] : null, a.calories ? [Math.round(a.calories).toLocaleString("de-DE"), "kcal"] : null].filter(Boolean);
+    const groups = activityFacts(a).map((g) => `<div class="stack"><h2 class="label">${g.title}</h2><dl class="card facts-list">${g.rows.map(([label, value]) => `<div><dt>${label}</dt><dd class="num">${esc(value)}</dd></div>`).join("")}</dl></div>`).join("");
+    return `<div class="layer" data-action="backdrop"><div class="page" role="dialog" aria-modal="true" aria-labelledby="act-title">
+<div class="page-top"><button type="button" data-action="close">Schließen</button></div>
+<div class="page-title"><h1 class="title" id="act-title">${esc(typeName(a.type))}</h1><p class="date u-plain">${longDate(activityDay(a))} · ${activityClock(a)} Uhr</p>${name}</div>
+<div class="page-body act-body">
+${top.length ? `<div class="kpis">${top.map(([big, label]) => `<div><b>${big}</b><span>${label}</span></div>`).join("")}</div>` : ""}
+<p class="hint u-inset">${countsText}</p>
+${heartBlock(a, sheet)}
+${zonesBlock(a)}
+${groups || '<p class="hint u-inset">Zu dieser Aktivität hat die Uhr keine weiteren Angaben geliefert.</p>'}
+<p class="hint u-inset">Quelle: Garmin Connect. Gezeigt wird, was die Uhr für diese Aktivität aufgezeichnet hat.</p>
+</div>
+<div class="page-foot"><button type="button" class="secondary" data-action="close">Schließen</button></div>
+</div></div>`;
   }
 
   // src/ui/garmin-api.js
@@ -3552,8 +4035,8 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
   var STEP_DAYS = 28;
   async function allActivities(base, token, start, end, fetcher) {
     const all = [];
-    for (let page2 = 0; page2 < MAX_PAGES; page2++) {
-      const query = new URLSearchParams({ start: String(page2 * PAGE), limit: String(PAGE), startDate: start, endDate: end });
+    for (let page3 = 0; page3 < MAX_PAGES; page3++) {
+      const query = new URLSearchParams({ start: String(page3 * PAGE), limit: String(PAGE), startDate: start, endDate: end });
       const list3 = await read(base, `/activitylist-service/activities/search/activities?${query}`, token, fetcher);
       if (!Array.isArray(list3)) break;
       all.push(...list3);
@@ -3787,10 +4270,10 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
   var MACROS2 = ["protein", "carbs", "fat", "fiber"];
   var macrosOf = (form, max) => Object.fromEntries(MACROS2.map((n) => [n, optional2(form[n], max)]));
   var fail = (error, focus) => ({ error, focus });
-  function readQuantity(form, food) {
+  function readQuantity(form, food2) {
     const count = readNumber(form.count);
     if (!(count > 0) || count > 1e5) return null;
-    const portion = form.unit === "" || form.unit === void 0 ? void 0 : food.portions[Number(form.unit)];
+    const portion = form.unit === "" || form.unit === void 0 ? void 0 : food2.portions[Number(form.unit)];
     return portion ? { count, portion } : { count };
   }
   function readQuick(form) {
@@ -3823,7 +4306,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       if (!pname || !(size > 0) || size > 5e3) return fail("Für die eigene Menge braucht es einen Namen und eine Größe.", "kf-pname");
       portions.push({ name: pname.slice(0, 30), size });
     }
-    const food = {
+    const food2 = {
       photo: "",
       favourite: false,
       usedAt: 0,
@@ -3836,13 +4319,13 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       portions: portion ? [] : [...portions, ...(old?.portions ?? []).filter((p) => !portions.some((n) => n.name === p.name))],
       own: true
     };
-    if (old && old.measure !== food.measure) delete food.last;
-    return { food };
+    if (old && old.measure !== food2.measure) delete food2.last;
+    return { food: food2 };
   }
   function readTarget(form) {
     const target = { from: form.from, kcal: optional2(form.kcal, 2e4) };
     for (const n of MACROS2) target[n] = optional2(form[n], 2e3);
-    if (!isDay3(form.from) || Object.values(target).some(Number.isNaN)) return fail("Die Ziele müssen Zahlen sein. Leere Felder sind in Ordnung.", "kt-kcal");
+    if (!isDay(form.from) || Object.values(target).some(Number.isNaN)) return fail("Die Ziele müssen Zahlen sein. Leere Felder sind in Ordnung.", "kt-kcal");
     return { target };
   }
   function targetNotes(form) {
@@ -3869,9 +4352,9 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     async load() {
       return this.diary;
     }
-    async putFood(food) {
+    async putFood(food2) {
       this.writes += 1;
-      this.diary = { ...this.diary, foods: byId(this.diary.foods, (f) => f.id, [food]) };
+      this.diary = { ...this.diary, foods: byId(this.diary.foods, (f) => f.id, [food2]) };
     }
     async removeFood(id) {
       this.writes += 1;
@@ -3929,9 +4412,9 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       return this.diary.entries.find((e) => e.id === id);
     }
     // Trägt ein Lebensmittel ein und merkt sich die Menge für das nächste Mal. Liefert den Eintrag.
-    log(food, quantity, day, time) {
-      const entry = entryFor(food, quantity, day, time, this.newId());
-      this.putFood({ ...food, last: quantity, usedAt: this.now() });
+    log(food2, quantity, day, time) {
+      const entry = entryFor(food2, quantity, day, time, this.newId());
+      this.putFood({ ...food2, last: quantity, usedAt: this.now() });
       this.putEntries([entry]);
       return entry;
     }
@@ -3969,9 +4452,9 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       this.show({ ...this.diary, entries: this.diary.entries.filter((e) => !gone.has(e.id)) });
       this.keep(this.storage.removeEntries(entries));
     }
-    putFood(food) {
-      this.show({ ...this.diary, foods: byId(this.diary.foods, (f) => f.id, [food]) });
-      this.keep(this.storage.putFood(food));
+    putFood(food2) {
+      this.show({ ...this.diary, foods: byId(this.diary.foods, (f) => f.id, [food2]) });
+      this.keep(this.storage.putFood(food2));
     }
     // Die Einträge im Tagebuch bleiben, sie tragen ihre Werte selbst.
     removeFood(id) {
@@ -4073,7 +4556,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     return { kind: "gefunden", product: parseProduct(body.product, code) };
   }
   var searchWords = (query) => String(query).replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean).slice(0, 8);
-  function searchUrl(words2) {
+  function searchUrl2(words2) {
     const params = new URLSearchParams({ q: `${words2.join(" ")}* countries:"en:germany"`, langs: "de", page_size: "60", sort_by: "-unique_scans_n", fields: SEARCH_FIELDS });
     return `${OFF_SEARCH}/search?${params}`;
   }
@@ -4109,7 +4592,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     const words2 = searchWords(query);
     if (!words2.length) return { kind: "treffer", hits: [] };
     try {
-      const res = await fetcher(searchUrl(words2), { ...OPTIONS, signal: AbortSignal.timeout(timeoutMs) });
+      const res = await fetcher(searchUrl2(words2), { ...OPTIONS, signal: AbortSignal.timeout(timeoutMs) });
       if (!res.ok) return { kind: "nicht-erreichbar" };
       return { kind: "treffer", hits: readSearchAnswer(await res.json(), words2) };
     } catch {
@@ -4160,8 +4643,8 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
       await finished(tx);
       this.channel?.postMessage("geändert");
     }
-    putFood(food) {
-      return this.write(["foods"], (store2) => store2("foods").put(food));
+    putFood(food2) {
+      return this.write(["foods"], (store2) => store2("foods").put(food2));
     }
     removeFood(id) {
       return this.write(["foods"], (store2) => store2("foods").delete(id));
@@ -4225,16 +4708,16 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
   }
 
   // src/ui/kalorien-sheets.js
-  var page = (title, id, body, foot = "", top = "Schließen") => `<div class="layer" data-action="backdrop"><div class="page kpage" role="dialog" aria-modal="true" aria-labelledby="${id}">
+  var page2 = (title, id, body, foot = "", top = "Schließen") => `<div class="layer" data-action="backdrop"><div class="page kpage" role="dialog" aria-modal="true" aria-labelledby="${id}">
 <div class="page-top"><button type="button" data-action="kcal-back">${top}</button></div>
 <div class="page-title"><h1 class="title" id="${id}">${title}</h1></div><div class="page-body">${body}</div>${foot ? `<div class="page-foot">${foot}</div>` : ""}</div></div>`;
-  function foodRow(food, select, usual = true) {
-    const q = usualQuantity(food);
-    const v = nutrientsFor(food, q);
-    const picked = select?.ids.includes(food.id);
-    const mark = select ? `<span class="kcheck${picked ? " on" : ""}" aria-hidden="true">${picked ? icon.check(16) : ""}</span>` : `<button class="kstar${food.favourite ? " on" : ""}" data-action="kcal-star" data-id="${esc(food.id)}" aria-pressed="${food.favourite}" aria-label="${food.favourite ? "Aus den Favoriten nehmen" : "Zu den Favoriten"}: ${esc(food.name)}">${icon.star(20)}</button>`;
-    const main = `<button class="kfmain" data-action="${select ? "kcal-toggle" : "kcal-food"}" data-hold="kcal-select-food" data-id="${esc(food.id)}"${select ? ` aria-pressed="${picked}"` : ""}>${photo(food)}<span class="kname"><b>${esc(food.name)}</b><span>${food.brand ? `${esc(food.brand)} · ` : ""}${esc(quantityText(q, food.measure))} · ${kcal(v.kcal)} kcal</span></span></button>`;
-    const plus = select || !usual ? "" : `<button class="kplus" data-action="kcal-quick-add" data-id="${esc(food.id)}" aria-label="${esc(food.name)} mit ${esc(quantityText(q, food.measure))} eintragen">${icon.plus(18)}</button>`;
+  function foodRow(food2, select, usual = true) {
+    const q = usualQuantity(food2);
+    const v = nutrientsFor(food2, q);
+    const picked = select?.ids.includes(food2.id);
+    const mark = select ? `<span class="kcheck${picked ? " on" : ""}" aria-hidden="true">${picked ? icon.check(16) : ""}</span>` : `<button class="kstar${food2.favourite ? " on" : ""}" data-action="kcal-star" data-id="${esc(food2.id)}" aria-pressed="${food2.favourite}" aria-label="${food2.favourite ? "Aus den Favoriten nehmen" : "Zu den Favoriten"}: ${esc(food2.name)}">${icon.star(20)}</button>`;
+    const main = `<button class="kfmain" data-action="${select ? "kcal-toggle" : "kcal-food"}" data-hold="kcal-select-food" data-id="${esc(food2.id)}"${select ? ` aria-pressed="${picked}"` : ""}>${photo(food2)}<span class="kname"><b>${esc(food2.name)}</b><span>${food2.brand ? `${esc(food2.brand)} · ` : ""}${esc(quantityText(q, food2.measure))} · ${kcal(v.kcal)} kcal</span></span></button>`;
+    const plus = select || !usual ? "" : `<button class="kplus" data-action="kcal-quick-add" data-id="${esc(food2.id)}" aria-label="${esc(food2.name)} mit ${esc(quantityText(q, food2.measure))} eintragen">${icon.plus(18)}</button>`;
     return `<div class="kfood${picked ? " picked" : ""}">${mark}${main}${plus}</div>`;
   }
   function results(k) {
@@ -4248,8 +4731,8 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     else if (r.db === "laedt") db = '<p class="hint u-inset" role="status">Suche in der Produktdatenbank …</p>';
     else if (r.db === "offline") db = '<p class="error" role="alert">Die Produktdatenbank ist gerade nicht erreichbar. Prüfe die Verbindung und versuch es noch einmal.</p><button class="secondary" data-action="kcal-search-db">Noch einmal suchen</button>';
     else db = r.db.hits.length ? `<div class="stack"><h2 class="label">Aus der Produktdatenbank</h2><div class="card kfoods">${r.db.hits.map((h) => `<div class="kfood"><button class="kfmain" data-action="kcal-code" data-code="${esc(h.code)}"${k.busyCode === h.code ? " disabled" : ""}>${photo(h)}<span class="kname"><b>${esc(h.name)}</b><span>${[h.brand, h.size].filter(Boolean).map(esc).join(" · ") || "Produkt"}${k.busyCode === h.code ? " · lädt …" : ""}</span></span></button></div>`).join("")}</div></div>` : '<p class="hint u-inset">Dort gibt es nichts Weiteres.</p>';
-    const none2 = !r.foods.length && !r.items.length ? `<p class="hint u-inset">Nichts Bekanntes zu „${esc(r.query)}“.</p>` : "";
-    return `${none2}${known2}${free}${db}<button class="textbtn" data-action="kcal-new" data-name="${esc(r.query)}">${icon.plus()}„${esc(r.query)}“ selbst anlegen</button>`;
+    const none3 = !r.foods.length && !r.items.length ? `<p class="hint u-inset">Nichts Bekanntes zu „${esc(r.query)}“.</p>` : "";
+    return `${none3}${known2}${free}${db}<button class="textbtn" data-action="kcal-new" data-name="${esc(r.query)}">${icon.plus()}„${esc(r.query)}“ selbst anlegen</button>`;
   }
   function addSheet(app2, sheet) {
     const k = app2.kcal;
@@ -4265,7 +4748,7 @@ ${k.results ? '<button class="textbtn" data-action="kcal-search-clear">Zurück z
 ${sheet.note ? `<p class="hint u-inset" role="status">${esc(sheet.note)}</p>` : ""}
 ${list3}`;
     const foot = select ? `<div class="kselbar inpage"><p><b>${select.ids.length}</b> ausgewählt</p><div><button class="textbtn" data-action="kcal-select-cancel">Abbrechen</button><button class="primary small" data-action="kcal-copy-open"${select.ids.length ? "" : " disabled"}>Kopieren auf …</button></div></div>` : "";
-    return page("Was isst du?", "kc-add-title", body, foot, "Fertig");
+    return page2("Was isst du?", "kc-add-title", body, foot, "Fertig");
   }
   function amountPreview(sheet) {
     const q = readQuantity(sheet, sheet.food);
@@ -4316,7 +4799,7 @@ ${field("kcal", "Kalorien", "kcal", true)}
 ${sheet.measure === "Portion" ? "" : `<div class="kgrid2"><div class="field"><label for="kf-pname">Eigene Menge <small>(freiwillig)</small></label><input class="input" id="kf-pname" maxlength="30" autocomplete="off" data-k="pname" value="${esc(sheet.pname ?? "")}" placeholder="zum Beispiel Scheibe"></div>${field("psize", `Größe in ${sheet.measure}`, sheet.measure)}</div>`}
 ${sheet.error ? `<p class="error" id="kf-error" role="alert">${esc(sheet.error)}</p>` : ""}`;
     const foot = `<button type="submit" class="primary" form="kf-form">Speichern</button>${sheet.editId ? '<button type="button" class="textbtn danger" data-action="kcal-food-delete">Lebensmittel löschen</button><p class="hint">Bisherige Einträge bleiben, sie tragen ihre Werte selbst.</p>' : ""}`;
-    return page(sheet.editId ? "Lebensmittel bearbeiten" : "Eigenes Lebensmittel", "kf-title", `<form id="kf-form" class="stack kform" data-form="kcal-food" novalidate>${body}</form>`, foot, "Abbrechen");
+    return page2(sheet.editId ? "Lebensmittel bearbeiten" : "Eigenes Lebensmittel", "kf-title", `<form id="kf-form" class="stack kform" data-form="kcal-food" novalidate>${body}</form>`, foot, "Abbrechen");
   }
   function scanSheet(app2, sheet) {
     const problem = { verweigert: "Die Kamera ist für diese App gesperrt. Erlaube sie in den Einstellungen des Browsers bei dieser Seite, oder tipp den Code ein.", "keine-kamera": "Hier lässt sich kein Strichcode mit der Kamera lesen. Tipp die Zahlen unter dem Strichcode ein." }[sheet.problem];
@@ -4324,7 +4807,7 @@ ${sheet.error ? `<p class="error" id="kf-error" role="alert">${esc(sheet.error)}
     const body = `${camera}
 <form class="ksearch" data-form="kcal-code" novalidate><input class="input" id="kc-code" inputmode="numeric" autocomplete="off" data-k="code" value="${esc(sheet.code ?? "")}" placeholder="Strichcode eintippen" aria-label="Strichcode eintippen"><button class="secondary" type="submit">Suchen</button></form>
 ${sheet.state ? `<p class="${sheet.state.bad ? "error" : "hint u-inset"}" role="${sheet.state.bad ? "alert" : "status"}">${esc(sheet.state.text)}</p>` : ""}`;
-    return page("Strichcode", "kc-scan-title", body, "", "Zurück");
+    return page2("Strichcode", "kc-scan-title", body, "", "Zurück");
   }
   function copyDaysOf(sheet) {
     if (sheet.mode === "einzeln") return [...sheet.days].sort();
@@ -4349,7 +4832,7 @@ ${sheet.state ? `<p class="${sheet.state.bad ? "error" : "hint u-inset"}" role="
 <p class="hint u-inset" role="status">${help}</p>
 ${range2 ? `<div class="field"><p class="flabel">Nur an diesen Wochentagen</p><div class="kchips">${WD_SHORT.map((w, i) => `<button type="button" data-action="kcal-copy-wd" data-wd="${i}" aria-pressed="${sheet.weekdays.includes(i)}">${w}</button>`).join("")}</div><p class="hint">Nichts gewählt heißt: alle Wochentage.</p></div>` : ""}`;
     const foot = `<button type="button" class="primary" data-action="kcal-copy-do"${n ? "" : " disabled"}>${n ? `Auf ${n} ${n === 1 ? "Tag" : "Tage"} kopieren` : "Tage wählen"}</button>`;
-    return page("Kopieren auf …", "kc-copy-title", body, foot, "Abbrechen");
+    return page2("Kopieren auf …", "kc-copy-title", body, foot, "Abbrechen");
   }
   function targetSheet(app2, sheet) {
     const field = (key, unit) => `<div class="field"><label for="kt-${key}">${NUTRIENT_NAMES[key]}</label><input class="input" id="kt-${key}" inputmode="decimal" autocomplete="off" data-k="${key}" value="${esc(sheet[key] ?? "")}" placeholder="${unit}"></div>`;
@@ -4466,12 +4949,12 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
         render2();
         if (app2.ui.sheet?.kind?.startsWith("kcal-")) {
           renderSheet();
-          const page2 = document.querySelector(".layer .page");
-          if (page2) page2.scrollTop = top;
+          const page3 = document.querySelector(".layer .page");
+          if (page3) page3.scrollTop = top;
         }
       });
     }
-    const shown = () => app2.route.name === "kalorien" || app2.route.name === "einstellungen" || app2.ui.sheet?.kind?.startsWith("kcal-");
+    const shown = () => ["heute", "essen", "verlauf", "einstellungen"].includes(app2.route.name) || app2.ui.sheet?.kind?.startsWith("kcal-");
     function start() {
       const onError = () => {
         showSnack2("Speichern ist fehlgeschlagen. Der letzte Stand wurde wieder geladen.");
@@ -4519,11 +5002,11 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
       });
       redraw();
     };
-    function openAmount2(food, extra = {}) {
-      const q = extra.quantity ?? usualQuantity(food);
-      const index = q.portion ? food.portions.findIndex((p) => p.name === q.portion.name && p.size === q.portion.size) : -1;
+    function openAmount2(food2, extra = {}) {
+      const q = extra.quantity ?? usualQuantity(food2);
+      const index = q.portion ? food2.portions.findIndex((p) => p.name === q.portion.name && p.size === q.portion.size) : -1;
       const target = whereTo();
-      open({ kind: "kcal-amount", food, count: num(index < 0 && q.portion ? sizeOf(q) : q.count), unit: index < 0 ? "" : String(index), day: target.day, time: target.time, back: app2.ui.sheet?.kind === "kcal-add" ? app2.ui.sheet : app2.ui.sheet?.back?.kind === "kcal-add" ? app2.ui.sheet.back : null, error: "", ...extra }, "#kc-count");
+      open({ kind: "kcal-amount", food: food2, count: num(index < 0 && q.portion ? sizeOf(q) : q.count), unit: index < 0 ? "" : String(index), day: target.day, time: target.time, back: app2.ui.sheet?.kind === "kcal-add" ? app2.ui.sheet : app2.ui.sheet?.back?.kind === "kcal-add" ? app2.ui.sheet.back : null, error: "", ...extra }, "#kc-count");
       document.getElementById("kc-count")?.select();
     }
     function saveAmount2() {
@@ -4571,9 +5054,9 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
       if (answer.kind === "nicht-erreichbar") return say("Die Produktdatenbank ist gerade nicht erreichbar. Prüfe die Verbindung und versuch es noch einmal.", true);
       if (answer.kind === "unbekannt") return open({ ...draft, note: "Dieser Strichcode ist noch unbekannt. Leg das Produkt einmal an, danach erkennt die App es wieder." }, "#kf-name");
       const product = { ...answer.product, name: answer.product.name || hint.name || "" };
-      const food = product.name ? foodFromProduct(product) : null;
+      const food2 = product.name ? foodFromProduct(product) : null;
       if (app2.ui.sheet?.kind === "kcal-add") app2.ui.sheet.note = "";
-      if (food) return openAmount2(food);
+      if (food2) return openAmount2(food2);
       return open({ ...draft, name: product.name, brand: product.brand, note: "Zu diesem Produkt fehlen die Kalorien in der Datenbank. Trag sie von der Packung ein." }, "#kf-kcal");
     }
     async function openScan() {
@@ -4739,7 +5222,7 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
     }
     const actions2 = {
       "kcal-view": (el) => {
-        k.view = el.dataset.view;
+        k.view = ["monat", "ziele"].includes(el.dataset.view) ? el.dataset.view : "tag";
         k.select = null;
         if (k.view === "monat") k.month = monthStart2(k.day);
         redraw();
@@ -4759,7 +5242,7 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
         redraw();
       },
       "kcal-open-day": (el) => {
-        if (isDay3(el.dataset.day)) {
+        if (isDay(el.dataset.day)) {
           k.day = el.dataset.day;
           k.view = "tag";
           redraw();
@@ -4781,8 +5264,8 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
         }
       },
       "kcal-star": (el) => {
-        const food = k.store.food(el.dataset.id);
-        if (food) k.store.putFood({ ...food, favourite: !food.favourite });
+        const food2 = k.store.food(el.dataset.id);
+        if (food2) k.store.putFood({ ...food2, favourite: !food2.favourite });
       },
       // Stern in der Mengenwahl: Das Lebensmittel wird gemerkt, auch wenn es noch nie eingetragen wurde.
       "kcal-amount-star": () => {
@@ -4801,28 +5284,29 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
       },
       // Favorit auf dem Tag: sofort eintragen, zur jetzigen Uhrzeit (an anderen Tagen mittags).
       "kcal-fav-add": (el) => {
-        const food = k.store.food(el.dataset.id);
-        if (!food) return;
-        const quantity = usualQuantity(food);
-        const entry = k.store.log(food, quantity, k.day, proposedTime(k.day, /* @__PURE__ */ new Date()));
-        undoable(`${food.name} eingetragen: ${quantityText(quantity, food.measure)}`, () => k.store.removeEntries([entry]));
+        const food2 = k.store.food(el.dataset.id);
+        if (!food2) return;
+        const quantity = usualQuantity(food2);
+        const day = isDay(el.dataset.day) ? el.dataset.day : k.day;
+        const entry = k.store.log(food2, quantity, day, proposedTime(day, /* @__PURE__ */ new Date()));
+        undoable(`${food2.name} eingetragen: ${quantityText(quantity, food2.measure)}`, () => k.store.removeEntries([entry]));
       },
       "kcal-quick-add": (el) => {
-        const food = k.store.food(el.dataset.id);
+        const food2 = k.store.food(el.dataset.id);
         const sheet = sheetOf("kcal-add");
-        if (!food || !sheet) return;
+        if (!food2 || !sheet) return;
         if (!isTime(sheet.time)) {
           sheet.note = "Trag oben eine Uhrzeit ein.";
           redraw();
           return;
         }
-        const quantity = usualQuantity(food);
-        const entry = k.store.log(food, quantity, sheet.day, sheet.time);
-        undoable(`${food.name} eingetragen: ${quantityText(quantity, food.measure)}`, () => k.store.removeEntries([entry]));
+        const quantity = usualQuantity(food2);
+        const entry = k.store.log(food2, quantity, sheet.day, sheet.time);
+        undoable(`${food2.name} eingetragen: ${quantityText(quantity, food2.measure)}`, () => k.store.removeEntries([entry]));
       },
       "kcal-food": (el) => {
-        const food = k.store.food(el.dataset.id);
-        if (food) openAmount2(food);
+        const food2 = k.store.food(el.dataset.id);
+        if (food2) openAmount2(food2);
       },
       "kcal-catalogue": (el) => {
         const item = CATALOGUE.find((i) => i.code === el.dataset.code);
@@ -4869,8 +5353,8 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
       "kcal-entry": (el) => {
         const entry = k.store.entry(el.dataset.id);
         if (!entry) return;
-        const food = foodOf(entry, k.store.food(entry.food));
-        if (food) return openAmount2(food, { quantity: entry.quantity, entryId: entry.id, day: entry.day, time: entry.time, back: null });
+        const food2 = foodOf(entry, k.store.food(entry.food));
+        if (food2) return openAmount2(food2, { quantity: entry.quantity, entryId: entry.id, day: entry.day, time: entry.time, back: null });
         const text3 = (n) => n ? num(n) : "";
         return open({ kind: "kcal-quick", entryId: entry.id, day: entry.day, time: entry.time, name: entry.name, kcal: num(entry.kcal), protein: text3(entry.protein), carbs: text3(entry.carbs), fat: text3(entry.fat), fiber: entry.fiberUnknown ? "" : num(entry.fiber), back: null, error: "" }, "#kq-kcal");
       },
@@ -4956,7 +5440,7 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
       "kcal-copy-day": (el) => {
         const s = sheetOf("kcal-copy");
         const day = el.dataset.day;
-        if (!s || !isDay3(day)) return;
+        if (!s || !isDay(day)) return;
         if (s.mode === "einzeln") s.days = s.days.includes(day) ? s.days.filter((d) => d !== day) : [...s.days, day];
         else if (!s.from || s.to) {
           s.from = day;
@@ -4984,7 +5468,7 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
       },
       "kcal-target": () => {
         const from = k.day > app2.today ? k.day : app2.today;
-        const t = targetOn2(k.store.diary, from);
+        const t = targetOn(k.store.diary, from);
         const text3 = (n) => n === null || n === void 0 ? "" : num(n);
         open({ kind: "kcal-target", from, kcal: text3(t?.kcal), protein: text3(t?.protein), carbs: text3(t?.carbs), fat: text3(t?.fat), fiber: text3(t?.fiber), error: "" }, "#kt-kcal");
       },
@@ -5034,6 +5518,284 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
         redraw();
       }
     };
+  }
+
+  // src/ui/plus.js
+  var action = (name, symbol, title, text3) => `<button class="prow2" data-action="${name}"><span class="pico" aria-hidden="true">${symbol}</span><span class="ptext"><b>${title}</b><span>${text3}</span></span>${icon.right()}</button>`;
+  function plusSheet(app2, sheet) {
+    const plans = trainingOf(app2.data).plans;
+    const running = trainingOf(app2.data).active;
+    const train = running ? `Läuft: ${esc(running.planName)}` : plans.length ? `${esc(plans[0].name)}${plans.length > 1 ? ` und ${plans.length - 1} ${plans.length === 2 ? "weiterer Plan" : "weitere Pläne"}` : ""}` : "Plan anlegen oder frei trainieren";
+    const now = (/* @__PURE__ */ new Date()).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    return `<div class="layer" data-action="backdrop"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="plus-title"><div class="grab" aria-hidden="true"></div>
+<div class="sheet-head"><h1 id="plus-title">Eintragen</h1><p class="date">${longDate(sheet.day)}${sheet.day === app2.today ? ` · ${now} Uhr` : ""}</p></div>
+<div class="stack"><h2 class="label">Essen</h2><div class="card">${action("plus-food", icon.food(), "Lebensmittel", "Favoriten, Zuletzt, Suche")}${action("plus-scan", icon.scan(), "Strichcode", "Scannen oder eintippen")}${action("plus-kcal", icon.flame(), "Nur Kalorien", "Zum Beispiel 500 kcal im Restaurant")}</div></div>
+<div class="stack"><h2 class="label">Bewegung und Gewohnheiten</h2><div class="card">${action("plus-train", icon.training(), running ? "Zum laufenden Training" : "Training starten", train)}${action("plus-habit", icon.today(), "Gewohnheit eintragen", "Abhaken oder Menge")}${action("plus-note", icon.note(), "Notiz zum Tag", "Zu einer Gewohnheit")}</div></div>
+<button type="button" class="secondary" data-action="close">Schließen</button></div></div>`;
+  }
+  function pickSheet(app2, sheet) {
+    const note = sheet.mode === "notiz";
+    const habits = app2.data.habits.filter((h) => !h.paused);
+    const rows = habits.map((h) => {
+      const entries = entriesOf(app2.data, h.id);
+      const done = doneOn(h, entries, sheet.day);
+      const sub = h.type === "amount" ? amountText(h, entries, sheet.day) : done ? "Erledigt" : "Offen";
+      const mark = note ? icon.right() : h.type === "amount" ? icon.right() : `<span class="kcheck${done ? " on" : ""}" aria-hidden="true">${done ? icon.check(16) : ""}</span>`;
+      return `<button class="prow2" data-action="plus-pick" data-id="${h.id}"${note || h.type === "amount" ? "" : ` aria-pressed="${done}"`}><span class="ptext"><b>${esc(h.name)}</b><span>${sub}</span></span>${mark}</button>`;
+    }).join("");
+    return `<div class="layer" data-action="backdrop"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="pick-title"><div class="grab" aria-hidden="true"></div>
+<div class="sheet-head"><h1 id="pick-title">${note ? "Notiz zu …" : "Gewohnheit eintragen"}</h1><p class="date">${longDate(sheet.day)}</p></div>
+${habits.length ? `<div class="card pscroll">${rows}</div>` : '<p class="hint u-inset">Noch keine Gewohnheit angelegt.</p>'}
+${habits.length ? "" : '<button type="button" class="primary" data-action="new">Erste Gewohnheit anlegen</button>'}
+<button type="button" class="secondary" data-action="close">${note ? "Abbrechen" : "Fertig"}</button></div></div>`;
+  }
+
+  // src/ui/dashboard.js
+  var LIST_MAX = 15;
+  var weekly = (value, days) => value / (Math.max(days, 7) / 7);
+  var weekTarget = (habit) => {
+    const s = habit.schedule;
+    return s.kind === "weekly" ? s.times : s.kind === "weekdays" ? s.days.length : 7;
+  };
+  function load(app2, habit, range2) {
+    const entries = entriesOf(app2.data, habit.id);
+    return {
+      entries,
+      now: periodSummary(habit, entries, range2.from, range2.to),
+      before: periodSummary(habit, entries, range2.prevFrom, range2.prevTo),
+      buckets: bucketValues(entries, range2.buckets, app2.today)
+    };
+  }
+  function kpi2({ label, value, unit, goal = null, goalText = "", change: change2 = null, empty = false, to = "", text: text3 = null, less = false }) {
+    const open = to ? `<button class="kcard" data-action="go" data-route="verlauf" data-sub="${to}">` : '<div class="kcard">';
+    const close = to ? "</button>" : "</div>";
+    if (empty) return `${open}<span class="klabel">${label}</span><span class="kvalue"><b class="num">–</b></span><span class="kline">Noch keine Daten</span>${close}`;
+    const reached = goal !== null && (less ? value <= goal : value >= goal);
+    const goalLine = goal === null ? goalText ? `<span class="kline">${goalText}</span>` : "" : `<span class="kline ${reached ? "ok" : "low"}"><i aria-hidden="true"></i>${goalText} · ${less ? reached ? "eingehalten" : "darüber" : reached ? "erreicht" : "nicht erreicht"}</span>`;
+    const changeLine = change2 === null ? '<span class="kline">kein Vergleich davor</span>' : `<span class="kline">${change2 > 0 ? "▲ +" : change2 < 0 ? "▼ " : "● "}${change2} % zum Zeitraum davor</span>`;
+    return `${open}<span class="klabel">${label}</span><span class="kvalue"><b class="num">${text3 ?? round(value)}</b><span>${unit}</span></span>${goalLine}${changeLine}${close}`;
+  }
+  function section(title, habit, body) {
+    return `<section class="stack dash-sec"><div class="dash-head"><h2 class="label">${title}</h2>${habit ? `<button class="textbtn" data-action="open" data-id="${habit.id}">Details</button>` : ""}</div>${body}</section>`;
+  }
+  var none = (text3) => `<p class="hint u-inset">${text3}</p>`;
+  function bewegung(app2, range2, to = "") {
+    const byDay = range2.unit === "day";
+    const axis = byDay ? "" : "Unten: Kalenderwoche";
+    const span = byDay ? "je Tag" : "je Woche";
+    const { steps, cardio, strength } = dashboardHabits(app2.data);
+    const S = steps ? load(app2, steps, range2) : null;
+    const C = cardio ? load(app2, cardio, range2) : null;
+    const K = strength ? load(app2, strength, range2) : null;
+    const hasIntensity = Boolean(C && (C.now.intensity || C.before.intensity));
+    const cards = [];
+    if (S) cards.push(kpi2({ to, label: "Schritte", unit: "Ø pro Tag", value: S.now.days ? S.now.total / S.now.days : 0, goal: steps.target, goalText: `Ziel ${fmt(steps.target)}`, change: changePercent(S.now.total, S.now.days, S.before.total, S.before.days), empty: !S.now.count }));
+    if (C && cardio.type === "amount") cards.push(kpi2({ to, label: "Ausdauer", unit: `${esc(cardio.unit)} pro Woche`, value: weekly(C.now.total, C.now.days), goal: cardio.target * weekTarget(cardio), goalText: `Ziel ${fmt(cardio.target * weekTarget(cardio))}`, change: changePercent(C.now.total, C.now.days, C.before.total, C.before.days), empty: !C.now.count }));
+    else if (C) cards.push(kpi2({ to, label: "Ausdauer", unit: "Einheiten pro Woche", value: weekly(C.now.count, C.now.days), goal: weekTarget(cardio), goalText: `Ziel ${weekTarget(cardio)}`, change: changePercent(C.now.count, C.now.days, C.before.count, C.before.days), empty: !C.now.count }));
+    if (hasIntensity) cards.push(kpi2({ to, label: "Intensitätsminuten", unit: "pro Woche", value: weekly(C.now.intensity, C.now.days), goalText: `${C.now.moderate} einfach · ${C.now.vigorous} intensiv`, change: changePercent(C.now.intensity, C.now.days, C.before.intensity, C.before.days), empty: !C.now.intensity }));
+    if (K) cards.push(kpi2({ to, label: "Krafttraining", unit: "pro Woche", value: weekly(K.now.count, K.now.days), goal: weekTarget(strength), goalText: `Ziel ${weekTarget(strength)}`, change: changePercent(K.now.count, K.now.days, K.before.count, K.before.days), empty: !K.now.count }));
+    const parts = [];
+    if (S) {
+      parts.push(section("Schritte", steps, !S.now.count ? none("In diesem Zeitraum noch keine Schritte eingetragen.") : `${barChart({
+        buckets: S.buckets.map((b) => ({ ...b, value: byDay ? b.total : b.days ? b.total / b.days : 0 })),
+        target: steps.target,
+        caption: byDay ? "Schritte je Tag" : "Ø Schritte pro Tag, je Woche",
+        goalText: `Ziel ${fmt(steps.target)} pro Tag`,
+        axis
+      })}
+<div class="tiles three">${tile(fmt(S.now.total), "Gesamt")}${tile(`${S.now.hit} <small>von ${S.now.days}</small>`, "Tage mit Ziel")}${tile(fmt(S.now.best.value), "Bester Tag", numericDate(S.now.best.day))}</div>`));
+    }
+    if (C) {
+      const amount3 = cardio.type === "amount";
+      const target = byDay ? 0 : amount3 ? cardio.target * weekTarget(cardio) : weekTarget(cardio);
+      parts.push(section("Ausdauer", cardio, !C.now.count ? none("In diesem Zeitraum noch keine Einheit eingetragen.") : `${barChart({
+        buckets: C.buckets.map((b) => ({ ...b, value: amount3 ? b.total : b.count })),
+        target,
+        caption: `${amount3 ? esc(cardio.unit) : "Einheiten"} ${span}`,
+        goalText: target ? `Ziel ${fmt(target)} pro Woche` : "",
+        axis
+      })}
+<div class="tiles three">${tile(C.now.count, C.now.count === 1 ? "Einheit" : "Einheiten")}${amount3 ? tile(round(C.now.total / C.now.count), "Ø pro Einheit", esc(cardio.unit)) : ""}${tile(C.now.hr || "–", "Ø Puls", C.now.max ? `Spitze ${C.now.max}` : "")}</div>`));
+    }
+    if (hasIntensity) {
+      parts.push(section("Intensitätsminuten", null, !C.now.intensity ? none("In diesem Zeitraum keine Intensitätsminuten.") : `${intensityBars({
+        buckets: C.buckets.map((b) => ({ ...b, total: b.intensity })),
+        caption: `Intensitätsminuten ${span}`,
+        first: byDay ? "Tag" : "Woche"
+      })}
+<div class="tiles three">${tile(C.now.intensity, "Gesamt")}${tile(C.now.moderate, "Einfach")}${tile(C.now.vigorous, "Intensiv", `× 2 = ${2 * C.now.vigorous}`)}</div>`));
+    }
+    if (K) {
+      const target = byDay ? 0 : weekTarget(strength);
+      const done = K.buckets.filter((b) => !b.current && b.count >= weekTarget(strength)).length;
+      const closed = K.buckets.filter((b) => !b.current).length;
+      parts.push(section("Krafttraining", strength, `${barChart({
+        buckets: K.buckets.map((b) => ({ ...b, value: b.count })),
+        target,
+        caption: `Trainings ${span}`,
+        goalText: target ? `Ziel ${target}× pro Woche` : "",
+        axis
+      })}
+<div class="tiles three">${tile(K.now.count, K.now.count === 1 ? "Training" : "Trainings")}${byDay ? "" : tile(`${done} <small>von ${closed}</small>`, "Wochen mit Ziel", "abgeschlossene")}${tile(K.now.last ? numericDate(K.now.last) : "–", "Zuletzt")}</div>`));
+    }
+    const acts = (app2.garmin?.activities ?? []).filter((a) => activityDay(a) >= range2.from && activityDay(a) <= range2.to);
+    if (acts.length) {
+      parts.push(section("Aktivitäten der Uhr", null, `<div class="card alist">${acts.slice(0, LIST_MAX).map(activityRow).join("")}</div>
+<p class="hint u-inset">${acts.length > LIST_MAX ? `Die ${LIST_MAX} jüngsten von ${acts.length}. ` : ""}Tipp auf eine Aktivität für alle Daten.</p>`));
+    }
+    return { cards, parts, kinds: { steps: Boolean(S), cardio: Boolean(C), intensity: hasIntensity, strength: Boolean(K) } };
+  }
+
+  // src/ui/uebersicht.js
+  var active2 = (app2) => app2.data.habits.filter((h) => !h.paused);
+  function nav(prevAction, nextAction, label, nextDisabled, prevLabel, nextLabel) {
+    return `<div class="u-flex">
+<button class="iconbtn" data-action="${prevAction}" aria-label="${prevLabel}">${icon.left(22)}</button>
+<button class="iconbtn" data-action="${nextAction}" aria-label="${nextLabel}"${nextDisabled ? " disabled" : ""}>${icon.right(22)}</button>
+</div>`;
+  }
+  function weekView(app2) {
+    const { data: data2, today: today2 } = app2;
+    const days = weekDays(app2.ui.week);
+    const head = days.map((d, i) => `<button class="dayhead${d === today2 ? " today" : ""}" data-action="jump-day" data-day="${d}" aria-label="${longDate(d)} öffnen"><span>${WD_SHORT[i]}</span><b>${dayOfMonth(d)}</b></button>`).join("");
+    const rows = active2(app2).map((h) => {
+      const entries = entriesOf(data2, h.id);
+      const meta = weeklyOn(h, days[0]) ? `${weekDoneCount(h, entries, days[0])} von ${scheduleOn(h, days[0]).times} in der Woche` : streakText(h, entries, today2);
+      const cells = days.map((d, i) => {
+        const s = cellState(h, entries, d, today2);
+        return `<button class="cell ${s}${d === today2 ? " is-today" : ""}" data-action="cell" data-id="${h.id}" data-day="${d}" aria-label="${esc(h.name)}, ${WD_SHORT[i]} ${dayOfMonth(d)}.: ${CELL_LABEL[s]}">${icon.check(18)}</button>`;
+      }).join("");
+      return `<div class="hrow"><div class="hrow-head"><button class="hrow-name" data-action="open" data-id="${h.id}">${esc(h.name)}</button><p class="hrow-meta">${esc(meta)}</p></div><div class="grid7">${cells}</div>${days.some((d) => activeSprint(h, d)) ? '<div class="sprintline" role="img" aria-label="In dieser Woche läuft ein Sprint"></div>' : ""}</div>`;
+    }).join("");
+    const totals = days.map((d) => {
+      const s = dayStatus(data2, d);
+      if (d > today2 || !s.due) return "<span></span>";
+      return `<span class="num${s.complete ? " full" : ""}">${s.done}/${s.due}</span>`;
+    }).join("");
+    return `<div class="week"><div class="grid7">${head}</div>${rows}
+<div class="totals"><div class="grid7">${totals}</div><p class="hint">Tägliche Gewohnheiten je Tag. Wochenziele zählen in ihrer Zeile. Tipp auf einen Tag oben, um ihn unter „Heute“ zu öffnen.</p></div></div>`;
+  }
+  function monthView2(app2) {
+    const { data: data2, today: today2 } = app2;
+    const month = app2.ui.month;
+    let complete2 = 0;
+    const cells = monthGrid(month).map((d) => {
+      if (!d) return "<div></div>";
+      const s = dayStatus(data2, d);
+      let cls = "plain";
+      if (d > today2) cls = "future";
+      else if (s.complete) {
+        cls = "done";
+        complete2 += 1;
+      } else if (s.due && s.done / s.due >= 0.5) cls = "partial";
+      else if (s.due && d < today2) cls = "missed";
+      const label = d > today2 ? "kommt noch" : s.due ? `${s.done} von ${s.due} erledigt` : "nichts fällig";
+      return `<button class="calcell ${cls}${d === today2 ? " is-today" : ""}" data-action="jump-day" data-day="${d}" aria-label="${dayOfMonth(d)}. ${monthName(d)}: ${label}. Öffnen">${dayOfMonth(d)}</button>`;
+    }).join("");
+    const lines2 = active2(app2).map((h) => `<div><p>${esc(h.name)}</p><p class="num">${monthText(h, entriesOf(data2, h.id), month, today2)}</p></div>`).join("");
+    return `<div class="cal">
+<div class="grid7">${WD_SHORT.map((w) => `<span class="wd">${w}</span>`).join("")}</div>
+<div class="grid7">${cells}</div>
+<div class="legend"><span><i class="done"></i>Komplett</span><span><i class="partial"></i>Teilweise</span><span><i class="missed"></i>Unter der Hälfte</span></div>
+<p class="hint">Tipp auf einen Tag, um ihn unter „Heute“ zu öffnen.</p>
+</div>
+<div class="stack u-mt">
+<div class="u-between"><h2 class="label u-flush">Im ${monthName(month)}</h2><p class="hint">${complete2 === 1 ? "1 kompletter Tag" : `${complete2} komplette Tage`}</p></div>
+<div class="card lines">${lines2}</div>
+</div>`;
+  }
+  function sprintView(app2) {
+    const rows = active2(app2).map((h) => {
+      const sprint = currentSprint(h, app2.today);
+      if (!sprint) return "";
+      const st = sprintStats(h, entriesOf(app2.data, h.id), sprint, app2.today);
+      const running = st.state === "running";
+      const text3 = !running ? `Beginnt am ${shortDate(sprint.start)} · ${st.total} Tage` : `Tag ${st.dayNo} von ${st.total} · ${st.elapsed === null ? `${st.done} Mal geschafft` : `${st.done} von ${st.elapsed} geschafft`}`;
+      return `<button class="sprow" data-action="open" data-id="${h.id}"><span class="sptext"><b>${esc(h.name)}</b><span>${text3}</span><span class="track" aria-hidden="true"><span style="width:${running ? Math.round(st.dayNo / st.total * 100) : 0}%"></span></span></span>${icon.right()}</button>`;
+    }).filter(Boolean);
+    return rows.length ? `<div class="card">${rows.join("")}</div><p class="hint u-inset">Tipp auf einen Sprint für die Einzelheiten. Einen neuen Sprint startest du auf der Seite der Gewohnheit.</p>` : '<p class="hint u-pad-m">Gerade läuft kein Sprint und es ist keiner geplant. Einen Sprint startest du auf der Seite einer Gewohnheit.</p>';
+  }
+  function gewohnheitenVerlauf(app2) {
+    const mode = ["woche", "monat", "sprints"].includes(app2.ui.mode) ? app2.ui.mode : "woche";
+    const days = weekDays(app2.ui.week);
+    const sub = mode === "woche" ? `KW ${isoWeek(app2.ui.week)} · ${dayOfMonth(days[0])}.${monthName(days[0]) === monthName(days[6]) ? "" : ` ${monthName(days[0])}`} bis ${dayOfMonth(days[6])}. ${monthName(days[6])}` : mode === "monat" ? monthLabel(app2.ui.month) : "Laufend und geplant";
+    const controls = mode === "woche" ? nav("week-prev", "week-next", "", false, "Vorige Woche", "Nächste Woche") : mode === "monat" ? nav("month-prev", "month-next", "", false, "Voriger Monat", "Nächster Monat") : "";
+    const body = !active2(app2).length ? '<p class="hint u-pad-m">Sobald du eine Gewohnheit angelegt hast, siehst du hier Woche, Monat und Sprints.</p>' : mode === "woche" ? weekView(app2) : mode === "monat" ? monthView2(app2) : sprintView(app2);
+    const button = (key, text3) => `<button data-action="mode" data-mode="${key}" aria-pressed="${mode === key}">${text3}</button>`;
+    return `<div class="seg slim u-mx-s" role="group" aria-label="Ansicht">${button("woche", "Woche")}${button("monat", "Monat")}${button("sprints", "Sprints")}</div>
+<div class="vsub"><p class="date">${sub}</p>${controls}</div>
+${body}`;
+  }
+  var shiftWeek = (day, n) => addDays(day, 7 * n);
+  var shiftMonth = (day, n) => addMonths(day, n);
+
+  // src/ui/verlauf.js
+  var PARTS = [["ueberblick", "Überblick"], ["gewohnheiten", "Gewohnheiten"], ["bewegung", "Bewegung"], ["essen", "Essen"]];
+  var none2 = (text3) => `<p class="hint u-pad-m">${text3}</p>`;
+  var stack = (title, body) => `<section class="stack dash-sec"><div class="dash-head"><h2 class="label">${title}</h2></div>${body}</section>`;
+  function food(app2, range2) {
+    const diary = app2.kcal?.ready ? app2.kcal.store.diary : emptyDiary();
+    return {
+      diary,
+      target: targetOn(diary, app2.today),
+      now: diaryPeriod(diary, range2.from, range2.to, app2.today),
+      before: diaryPeriod(diary, range2.prevFrom, range2.prevTo, app2.today)
+    };
+  }
+  function foodCards(F, to) {
+    const change2 = (n) => F.before.days && F.now.days ? changePercent(F.now.mean[n], 1, F.before.mean[n], 1) : null;
+    const t = F.target;
+    return [
+      kpi2({ to, label: "Kalorien", unit: "Ø kcal pro Tag", value: Math.round(F.now.mean.kcal), text: kcal(F.now.mean.kcal), goal: t?.kcal ?? null, goalText: t?.kcal ? `Ziel ${kcal(t.kcal)}` : "Kein Ziel gesetzt", less: true, change: change2("kcal"), empty: !F.now.days }),
+      kpi2({ to, label: "Eiweiß", unit: "Ø g pro Tag", value: Math.round(F.now.mean.protein), goal: t?.protein ?? null, goalText: t?.protein ? `Ziel ${gram(t.protein)} g` : "Kein Ziel gesetzt", change: change2("protein"), empty: !F.now.days })
+    ];
+  }
+  function habitCard(app2, range2, to) {
+    const now = habitRate(app2.data, range2.from, range2.to, app2.today);
+    const before = habitRate(app2.data, range2.prevFrom, range2.prevTo, app2.today);
+    return kpi2({ to, label: "Gewohnheiten", unit: "% erledigt", value: now.percent ?? 0, goalText: `${now.done} von ${now.due} fälligen`, change: before.percent === null || now.percent === null ? null : changePercent(now.percent, 1, before.percent, 1), empty: now.percent === null });
+  }
+  function ueberblick(app2, range2) {
+    if (!app2.data.habits.length && !(app2.kcal?.ready && app2.kcal.store.diary.entries.length)) {
+      return none2("Hier stehen deine wichtigsten Zahlen, sobald du Gewohnheiten angelegt oder etwas zu essen eingetragen hast.");
+    }
+    const move = bewegung(app2, range2, "bewegung");
+    const cards = [app2.data.habits.length ? habitCard(app2, range2, "gewohnheiten") : "", ...move.cards, ...foodCards(food(app2, range2), "essen")].filter(Boolean);
+    return `<section class="stack"><h2 class="label u-inset">Auf einen Blick</h2><div class="kgrid">${cards.join("")}</div>
+<p class="hint u-inset">Tipp auf eine Zahl für Diagramm und Einzelheiten. Gewohnheiten: nur fest fällige Tage, Wochenziele stehen unter „Gewohnheiten“.</p></section>`;
+  }
+  function bewegungTeil(app2, range2) {
+    const { cards, parts } = bewegung(app2, range2);
+    if (!cards.length && !parts.length) return none2("Hier stehen Schritte, Ausdauer und Krafttraining, sobald es dazu eine Gewohnheit gibt. Die App erkennt sie an der Garmin-Zuordnung oder am Namen.");
+    return `${cards.length ? `<section class="stack"><h2 class="label u-inset">Auf einen Blick</h2><div class="kgrid">${cards.join("")}</div></section>` : ""}${parts.join("")}`;
+  }
+  function essenTeil(app2, range2) {
+    const F = food(app2, range2);
+    if (!app2.kcal?.ready) return none2("Lade das Tagebuch …");
+    if (!F.now.days && !F.before.days) return none2("In diesem Zeitraum ist noch nichts zu essen eingetragen. Eintragen kannst du über das Plus unten in der Mitte.");
+    const byDay = range2.unit === "day";
+    const buckets = diaryBuckets(F.diary, range2.buckets, app2.today);
+    const goal = F.target?.kcal ?? 0;
+    const inGoal = goal ? buckets.filter((b) => b.days && b.value <= goal).length : 0;
+    const filled = buckets.filter((b) => b.days).length;
+    const row3 = (n) => `<div><p>${NUTRIENT_NAMES[n]}</p><p class="num">${n === "kcal" ? `${kcal(F.now.mean[n])} kcal` : `${gram(F.now.mean[n])} g`}${F.target?.[n] ? `<small> · Ziel ${n === "kcal" ? kcal(F.target[n]) : gram(F.target[n])}</small>` : ""}</p></div>`;
+    return `<section class="stack"><h2 class="label u-inset">Auf einen Blick</h2><div class="kgrid">${foodCards(F, "").join("")}</div></section>
+${stack("Kalorien", !F.now.days ? none2("In diesem Zeitraum nichts eingetragen.") : `${barChart({ buckets, target: goal, caption: byDay ? "Kalorien je Tag" : "Ø Kalorien pro Tag, je Woche", goalText: goal ? `Ziel ${kcal(goal)} pro Tag` : "", less: true, axis: byDay ? "" : "Unten: Kalenderwoche" })}
+<div class="tiles three">${tile(`${F.now.days} <small>von ${diffDays(range2.from, range2.to) + 1}</small>`, "Tage eingetragen")}${goal ? tile(`${inGoal} <small>von ${filled}</small>`, byDay ? "Tage im Ziel" : "Wochen im Ziel") : ""}${tile(kcal(F.now.total.kcal), "Gesamt", "kcal")}</div>`)}
+${F.now.days ? stack("Durchschnitt je Tag", `<div class="card lines">${NUTRIENTS.map(row3).join("")}</div><p class="hint u-inset">Aus ${F.now.days} ${F.now.days === 1 ? "Tag" : "Tagen"} mit Einträgen. Geplante Tage zählen nicht mit.</p>`) : ""}`;
+  }
+  function verlauf(app2) {
+    const sub = app2.route.sub || "ueberblick";
+    const range2 = dashRange(app2.ui.dashPeriod, app2.today);
+    const own = sub === "gewohnheiten";
+    const body = sub === "gewohnheiten" ? gewohnheitenVerlauf(app2) : sub === "bewegung" ? bewegungTeil(app2, range2) : sub === "essen" ? essenTeil(app2, range2) : ueberblick(app2, range2);
+    return `<div class="view">
+<header class="head u-pr"><div class="head-row"><div><p class="date">${own ? "Woche, Monat und Sprints" : `${numericDate(range2.from)} bis ${numericDate(range2.to)}`}</p><h1>Verlauf</h1></div></div></header>
+<div class="body gap20 u-gap-m">
+<div class="subtabs" role="group" aria-label="Teil">${PARTS.map(([key, text3]) => `<button data-action="go" data-route="verlauf" data-sub="${key}" aria-pressed="${sub === key}">${text3}</button>`).join("")}</div>
+${own ? "" : `<div class="seg slim u-mx-s" role="group" aria-label="Zeitraum">${Object.entries(DASH_PERIODS).map(([key, text3]) => `<button data-action="dash-period" data-period="${key}" aria-pressed="${range2.period === key}">${text3}</button>`).join("")}</div>`}
+${body}
+</div></div>`;
   }
 
   // src/ui/sync.js
@@ -5111,401 +5873,12 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
     };
   }
 
-  // src/core/cardio.js
-  var CARDIO_ZONES = [
-    { name: "Locker", talk: "Du kannst dich in ganzen Sätzen unterhalten.", use: "Der größte Teil deines Ausdauertrainings. Baut die Grundlage auf und lässt dich schnell erholen." },
-    { name: "Zügig", talk: "Du kannst noch sprechen, aber nur in kurzen Sätzen.", use: "Ein- bis zweimal pro Woche für 15 bis 30 Minuten am Stück oder in längeren Abschnitten." },
-    { name: "Hart", talk: "Mehr als ein paar Wörter gehen nicht.", use: "Kurze Intervalle mit Pausen, höchstens einmal pro Woche. Bringt viel, kostet aber Erholung." }
-  ];
-  var CARDIO_KINDS = [
-    {
-      id: "cardio-crosstrainer",
-      name: "Crosstrainer",
-      how: ["Stell dich aufrecht hin, der Blick geht nach vorn, die Hände greifen locker die beweglichen Griffe.", "Die Füße bleiben ganz auf den Trittflächen, die Fersen heben nicht ab.", "Arme und Beine arbeiten gegengleich in einer runden, gleichmäßigen Bewegung."],
-      tips: ["Nicht auf die Griffe stützen und nicht nach vorn hängen: Das nimmt den Beinen die Arbeit ab.", "Lieber den Widerstand erhöhen als hektisch schneller treten.", "Schont die Gelenke und eignet sich gut für längere lockere Einheiten."]
-    },
-    {
-      id: "cardio-laufband-gehen",
-      name: "Laufband gehen",
-      how: ["Geh aufrecht, die Arme schwingen locker mit.", "Setz die Ferse auf und roll über den ganzen Fuß ab.", "Stell die Steigung so ein, dass du zügig gehst, ohne dich festhalten zu müssen."],
-      tips: ["Nicht am Griff festhalten: Das verfälscht die Belastung und die Haltung.", "Steigung macht Gehen fordernd, ohne dass du laufen musst. 5 bis 10 Prozent reichen meist.", "Gut an Tagen nach dem Beintraining und für die tägliche Schrittzahl."]
-    },
-    {
-      id: "cardio-rudern",
-      name: "Rudern",
-      how: ["Beginn vorn: Schienbeine senkrecht, Arme gestreckt, Rücken gerade.", "Der Zug läuft in dieser Reihenfolge: erst die Beine strecken, dann den Oberkörper leicht zurücklehnen, zuletzt die Arme zur unteren Brust ziehen.", "Zurück in umgekehrter Reihenfolge: Arme, Oberkörper, Beine. Der Rückweg dauert etwa doppelt so lang wie der Zug."],
-      tips: ["Die Kraft kommt aus den Beinen, nicht aus den Armen.", "Niedrige Schlagzahl mit kräftigem Zug ist besser als viele hastige Schläge. 20 bis 26 Schläge pro Minute sind ein guter Bereich.", "Der Rücken bleibt die ganze Zeit gerade, auch vorn."]
-    },
-    {
-      id: "cardio-radfahren",
-      name: "Radfahren",
-      how: ["Stell den Sattel so ein, dass das Knie am tiefsten Punkt noch leicht gebeugt ist.", "Tritt rund und gleichmäßig, der Oberkörper bleibt ruhig.", "Wähl den Widerstand so, dass du eine flüssige Trittfrequenz halten kannst."],
-      tips: ["Ein zu tiefer Sattel belastet die Knie, ein zu hoher lässt die Hüfte wippen.", "80 bis 95 Umdrehungen pro Minute sind für die meisten angenehm.", "Sehr gelenkschonend und gut dosierbar, auch für Intervalle."]
-    },
-    {
-      id: "cardio-allgemein",
-      name: "Cardio allgemein",
-      how: ["Alles, was den Puls für längere Zeit erhöht, zählt: zügiges Gehen draußen, Treppen, Schwimmen, Seilspringen, ein Spiel mit den Kindern.", "Fang locker an und steigere dich in den ersten fünf Minuten.", "Halte die Belastung so, dass du die geplante Zeit durchhältst."],
-      tips: ["Abwechslung hält dich dabei und verteilt die Belastung.", "Für die Gesundheit zählt die Summe über die Woche mehr als die einzelne Einheit.", "Trag in der Notiz ein, was du gemacht hast, dann siehst du später, was dir liegt."]
-    }
-  ];
-  var CARDIO_SESSIONS = [
-    { name: "Lockere Grundlage", minutes: "30 bis 60", steps: ["5 Minuten ganz locker beginnen.", "Im lockeren Bereich bleiben: Unterhalten muss möglich sein.", "Die letzten Minuten ausrollen."] },
-    { name: "Intervalle", minutes: "25 bis 30", steps: ["10 Minuten locker aufwärmen.", "5 bis 6 Mal: 2 Minuten hart, danach 2 Minuten ganz locker.", "5 Minuten locker auslaufen."] },
-    { name: "Kurz und zügig", minutes: "20", steps: ["5 Minuten locker aufwärmen.", "12 Minuten zügig am Stück.", "3 Minuten locker ausrollen."] }
-  ];
-  var CARDIO_PROGRESS = [
-    "Steigere zuerst die Dauer der lockeren Einheiten, etwa fünf Minuten mehr pro Woche.",
-    "Dann die Häufigkeit: lieber eine vierte Einheit als drei immer längere.",
-    "Zuletzt die Intensität: Erst wenn die Grundlage steht, kommen zügige und harte Abschnitte dazu.",
-    "Nach drei Wochen Steigerung eine leichtere Woche einlegen."
-  ];
-  var CARDIO_WITH_STRENGTH = [
-    "Am selben Tag: erst Krafttraining, danach Ausdauer. Müde Beine machen schwere Übungen unsicher.",
-    "Harte Intervalle nicht auf den Tag vor oder nach einem schweren Beintraining legen.",
-    "Lockeres Ausdauertraining an trainingsfreien Tagen hilft der Erholung, statt sie zu stören.",
-    "Bei vier Ausdauer- und zwei Krafteinheiten pro Woche: höchstens eine der Ausdauereinheiten hart."
-  ];
-
-  // src/core/images.js
-  var IMAGE_IDS = ["arnold-press", "ausfallschritte", "bankdruecken", "bizeps-curls", "bulgarian-split-squats", "cardio-crosstrainer", "cardio-laufband-gehen", "cardio-radfahren", "cardio-rudern", "crunch-gewicht", "crunches", "curls-liegend", "enges-bankdruecken", "farmers-walk", "fliegende", "frontheben", "goblet-squats", "hammer-curls", "hip-thrust", "kickbacks", "kniebeugen-koerpergewicht", "kniebeugen-kurzhanteln", "konzentrations-curls", "liegestuetze", "reverse-flys", "rudern-einarmig", "rudern-schraegbank", "rudern-vorgebeugt", "rumaenisches-kreuzheben", "russian-twist", "schraegbank-curls", "schraegbank-fliegende", "schraegbankdruecken", "schulterdruecken", "seitbeugen", "seitheben", "shrugs", "split-squats", "step-ups", "stirndruecken", "trizeps-ueber-kopf", "ueberzuege", "wadenheben"];
-  var IMAGE_SIZE = { width: 484, height: 160 };
-  var IMAGE_NOTES = {
-    "hip-thrust": "Das Bild zeigt die Übung mit Langhantel. Mit einer Kurzhantel auf der Hüfte ist die Bewegung dieselbe.",
-    "farmers-walk": "Das Bild zeigt Tragegriffe. Mit zwei Kurzhanteln geht es genauso.",
-    "russian-twist": "Das Bild zeigt eine Hantelscheibe statt einer Kurzhantel.",
-    "crunch-gewicht": "Das Bild zeigt eine Variante mit angehobenen Beinen und gestreckten Armen.",
-    "reverse-flys": "Das Bild zeigt die Variante im Sitzen.",
-    "ueberzuege": "Das Bild zeigt die Variante quer über der Bank.",
-    "split-squats": "Das Bild zeigt die Übung ohne Hanteln.",
-    "wadenheben": "Das Bild zeigt beide Beine auf einem flachen Brett. Auf einer Stufe wird der Weg größer."
-  };
-  var known = new Set(IMAGE_IDS);
-  var imagePath = (id) => known.has(id) ? `img/${id}.webp` : null;
-
-  // src/ui/ausdauer.js
-  var list2 = (title, items, ordered = false) => `<section class="know"><h2 class="label">${title}</h2><${ordered ? "ol" : "ul"}>${items.map((t) => `<li>${esc(t)}</li>`).join("")}</${ordered ? "ol" : "ul"}></section>`;
-  var searchUrl2 = (name) => `https://www.youtube.com/results?search_query=${encodeURIComponent(`${name} richtige Technik Ausdauertraining`)}`;
-  function cardioOverview() {
-    const zones = CARDIO_ZONES.map((z) => `<div class="zone"><b>${esc(z.name)}</b><p>${esc(z.talk)}</p><p class="hint">${esc(z.use)}</p></div>`).join("");
-    const kinds = CARDIO_KINDS.map((k) => `<button class="exrow" data-action="cardio-info" data-id="${k.id}"><span><b>${esc(k.name)}</b></span>${icon.right()}</button>`).join("");
-    const sessions = CARDIO_SESSIONS.map((s) => `<div class="zone"><b>${esc(s.name)} <small>${esc(s.minutes)} Minuten</small></b><ol>${s.steps.map((t) => `<li>${esc(t)}</li>`).join("")}</ol></div>`).join("");
-    return `<section class="know"><h2 class="label">Wie hart ist richtig?</h2><div class="card zones">${zones}</div>
-<p class="hint u-inset">Der Sprechtest reicht als Maß. Eine Pulsuhr hilft, ist aber nicht nötig.</p></section>
-<section class="know"><h2 class="label">Die Arten</h2><div class="card">${kinds}</div></section>
-<section class="know"><h2 class="label">Einheiten zum Nachmachen</h2><div class="card zones">${sessions}</div></section>
-${list2("Steigern", CARDIO_PROGRESS, true)}
-${list2("Zusammen mit Krafttraining", CARDIO_WITH_STRENGTH)}
-<p class="hint">Allgemeine Trainingshinweise, keine medizinische Beratung. Bilder: free-exercise-db (gemeinfrei).</p>`;
-  }
-  function cardioPage(app2, sheet) {
-    const k = CARDIO_KINDS.find((kind) => kind.id === sheet.id);
-    if (!k) return "";
-    const src = imagePath(k.id);
-    const figure2 = !src ? "" : `<figure class="know-img"><img src="${src}" width="${IMAGE_SIZE.width}" height="${IMAGE_SIZE.height}" loading="lazy" decoding="async" alt="${esc(k.name)}"><figcaption class="hint">Zwei Momente der Bewegung.</figcaption></figure>`;
-    return `<div class="layer" data-action="backdrop"><div class="page" role="dialog" aria-modal="true" aria-labelledby="cardio-title">
-<div class="page-top"><button type="button" data-action="library">Zurück</button></div>
-<div class="page-title"><h1 class="title" id="cardio-title">${esc(k.name)}</h1></div>
-<div class="page-body end">
-<div class="know-video"><a class="primary" href="${searchUrl2(k.name)}" target="_blank" rel="noopener">Auf YouTube suchen ↗</a><p class="hint">Für die Ausdauerarten ist noch kein Video hinterlegt. Der Knopf öffnet die YouTube-Suche.</p></div>
-${figure2}
-${list2("So geht es", k.how, true)}${list2("Tipps", k.tips)}
-</div></div></div>`;
-  }
-
-  // src/ui/training.js
-  function figure(id, name) {
-    const src = imagePath(id);
-    if (!src) return "";
-    return `<figure class="know-img"><img src="${src}" width="${IMAGE_SIZE.width}" height="${IMAGE_SIZE.height}" loading="lazy" decoding="async" alt="${esc(name)}: links die Ausgangsstellung, rechts die Endstellung"><figcaption class="hint">Links der Anfang, rechts das Ende der Bewegung.${IMAGE_NOTES[id] ? ` ${esc(IMAGE_NOTES[id])}` : ""}</figcaption></figure>`;
-  }
-  var tags = (list3) => `<span class="tags">${list3.map((t) => `<i>${esc(t)}</i>`).join("")}</span>`;
-  var err2 = (errors, key) => errors[key] ? `<p class="error" role="alert">${errors[key]}</p>` : "";
-  var valueText = (w, r) => [w !== null ? `${fmt(w)} kg` : "", r !== null ? `${fmt(r)} Wdh.` : ""].filter(Boolean).join(" × ");
-  function video(app2, exercise) {
-    const link = videoLink(app2.data, exercise);
-    const text3 = { own: "Dein Video ansehen", video: "Video ansehen", search: "Auf YouTube suchen" }[link.kind];
-    return `<a class="video" href="${esc(link.url)}" target="_blank" rel="noopener">${text3} ↗</a>`;
-  }
-  function planCard(app2, plan) {
-    const { exercises, sets } = planTotals(plan);
-    const last = lastSessionOf(app2.data, plan.id);
-    const supers = groupsOf(plan).filter((g) => g.length > 1).length;
-    const meta = [`${exercises} ${exercises === 1 ? "Übung" : "Übungen"}`, `${sets} Sätze`];
-    if (supers) meta.push(`${supers} ${supers === 1 ? "Supersatz" : "Supersätze"}`);
-    return `<div class="plan">
-<div class="plan-text"><b>${esc(plan.name)}</b><span>${meta.join(" · ")}</span><span>${last ? `Zuletzt am ${dayOfMonth(last.day)}. ${monthName(last.day)}` : "Noch nie trainiert"}</span>${plan.video ? `<a class="video" href="https://www.youtube.com/watch?v=${esc(plan.video)}" target="_blank" rel="noopener">Video zum Plan ↗</a>` : ""}</div>
-<div class="plan-btns"><button class="primary slim" data-action="train-start" data-id="${plan.id}">Starten</button><button class="textbtn" data-action="plan-edit" data-id="${plan.id}">Bearbeiten</button></div>
-</div>`;
-  }
-  function history(app2) {
-    const sessions = [...trainingOf(app2.data).sessions].sort((a, b) => b.start - a.start).slice(0, 8);
-    if (!sessions.length) return "";
-    const rows = sessions.map((s) => {
-      const sum2 = sessionSummary(s);
-      const open = app2.ui.openSession === s.id;
-      const detail = !open ? "" : `<div class="session-sets">${s.sets.map((x) => `<p><span>${esc(exerciseName(app2.data, x.ex))} · Satz ${x.n}</span><b class="num">${valueText(x.w, x.r) || "ohne Werte"}</b>${x.note ? `<em>${esc(x.note)}</em>` : ""}</p>`).join("")}
-<button class="textbtn danger tight" data-action="session-delete" data-id="${s.id}">Dieses Training löschen</button></div>`;
-      return `<div><button class="session" data-action="session-open" data-id="${s.id}" aria-expanded="${open}"><span><b>${shortDate(s.day)}</b><span>${esc(s.planName)}</span></span><span class="num">${sum2.minutes} min · ${sum2.sets} Sätze${sum2.volume ? ` · ${fmt(Math.round(sum2.volume))} kg` : ""}</span></button>${detail}</div>`;
-    }).join("");
-    return `<div class="stack"><h2 class="label">Letzte Trainings</h2><div class="card">${rows}</div></div>`;
-  }
-  function overview(app2) {
-    const t = trainingOf(app2.data);
-    const plans = t.plans.length ? `<div class="stack"><h2 class="label">Pläne</h2><div class="card">${t.plans.map((p) => planCard(app2, p)).join("")}</div></div>` : `<div class="empty-text top"><h2>Noch kein Trainingsplan</h2><p>Stell dir aus den Übungen einen Plan zusammen: Übungen, Sätze und Supersätze. Danach startest du ihn mit einem Tipp.</p></div>`;
-    return `<div class="view">
-<header class="head"><p class="date">Kurzhanteln und Hantelbank</p><h1>Training</h1></header>
-<div class="body wide-gap">
-${plans}
-<button class="${t.plans.length ? "textbtn" : "primary"}" data-action="plan-new">${t.plans.length ? `${icon.plus()}Neuer Plan` : "Ersten Plan anlegen"}</button>
-${history(app2)}
-<button class="secondary" data-action="library">Wissen: Übungen, Ausführung und Videos</button>
-</div></div>`;
-  }
-  function setRow(app2, set, index, showName) {
-    const last = lastValues(app2.data, set.ex, set.n);
-    const noteOpen = app2.ui.openNotes.includes(index) || set.note;
-    const lastText = last ? valueText(last.w, last.r) : "";
-    return `<div class="set${set.done ? " done" : ""}">
-<div class="set-head"><p><b>Satz ${set.n}</b>${showName ? ` · ${esc(exerciseName(app2.data, set.ex))}` : ""}</p><span class="set-tools">${noteOpen ? "" : `<button class="textbtn small" data-action="set-note" data-i="${index}">Notiz</button>`}<button class="textbtn small" data-action="set-remove" data-i="${index}" aria-label="Satz ${set.n}${showName ? ` ${esc(exerciseName(app2.data, set.ex))}` : ""} entfernen">Entfernen</button></span></div>
-<div class="set-row">
-<label class="mini"><span class="sr">Gewicht in Kilogramm, Satz ${set.n}</span><input data-set="${index}" data-k="w" inputmode="decimal" autocomplete="off" value="${set.w === null ? "" : fmt(set.w)}" placeholder="${last?.w != null ? fmt(last.w) : ""}"><span aria-hidden="true">kg</span></label>
-<label class="mini"><span class="sr">Wiederholungen, Satz ${set.n}</span><input data-set="${index}" data-k="r" inputmode="numeric" autocomplete="off" value="${set.r === null ? "" : fmt(set.r)}" placeholder="${last?.r != null ? fmt(last.r) : ""}"><span aria-hidden="true">Wdh.</span></label>
-<button class="check${set.done ? " on" : ""}" data-action="set-done" data-i="${index}" aria-pressed="${set.done}" aria-label="Satz ${set.n} ${set.done ? "erledigt, zurücknehmen" : "abhaken"}">${icon.check()}</button>
-</div>
-${noteOpen ? `<label><span class="sr">Notiz zu Satz ${set.n}</span><input class="input slim" data-set="${index}" data-k="note" maxlength="200" autocomplete="off" value="${esc(set.note)}" placeholder="${last?.note ? esc(last.note) : "Notiz zu diesem Satz"}"></label>` : ""}
-${lastText || last?.note ? `<p class="last">Letztes Mal${last.day ? `, ${dayOfMonth(last.day)}. ${monthName(last.day)}` : ""}: ${lastText || "ohne Werte"}${last.note ? ` · ${esc(last.note)}` : ""}</p>` : ""}
-</div>`;
-  }
-  function active(app2, session) {
-    const sum2 = sessionSummary(session);
-    const groups = [];
-    session.sets.forEach((set, index) => {
-      var _a;
-      (groups[_a = set.g] ?? (groups[_a] = [])).push({ set, index });
-    });
-    const planned = new Set((planById(app2.data, session.planId)?.items ?? []).map((item) => item.exerciseId));
-    const changed = sessionChanges(app2.data).changed;
-    const cards = groups.filter(Boolean).map((rows) => {
-      var _a;
-      const g = rows[0].set.g;
-      const ids = [...new Set(rows.map((r) => r.set.ex))];
-      const isSuper = ids.length > 1;
-      const isNew = ids.some((id) => !planned.has(id));
-      const head = ids.map((id) => {
-        const exercise = exerciseById(app2.data, id);
-        const name = exerciseName(app2.data, id);
-        return `<div class="ex-head"><div class="ex-title"><b>${esc(name)}</b><button class="iconbtn" data-action="ex-remove" data-id="${esc(id)}" data-g="${g}" aria-label="${esc(name)} aus diesem Training entfernen">${icon.trash()}</button></div>${exercise ? `${tags(exercise.tags)}<div class="ex-links"><button class="video" data-action="exercise-info" data-id="${esc(id)}">Ausführung und Tipps</button>${video(app2, exercise)}</div>` : ""}</div>`;
-      }).join("");
-      const badge = isNew ? '<p class="super">Neu in diesem Training</p>' : "";
-      const more = (id) => rows.filter((r) => r.set.ex === id).length >= MAX_SETS ? "" : `<button class="textbtn small" data-action="set-add" data-id="${esc(id)}" data-g="${g}">${icon.plus(16)}Satz${isSuper ? ` ${esc(exerciseName(app2.data, id))}` : ""}</button>`;
-      const adders = `<div class="set-adders">${ids.map(more).join("")}</div>`;
-      if (!isSuper) return `<section class="card group${isNew ? " newcard" : ""}">${badge}${head}${rows.map((r) => setRow(app2, r.set, r.index, false)).join("")}${adders}</section>`;
-      const rounds = [];
-      for (const r of rows) (rounds[_a = r.set.n] ?? (rounds[_a] = [])).push(r);
-      const boxes = rounds.filter(Boolean).map((round2) => `<div class="round"><p class="round-label">Runde ${round2[0].set.n}</p>${round2.map((r) => setRow(app2, r.set, r.index, true)).join("")}</div>`).join("");
-      return `<section class="card group supercard">${badge}<p class="super">Supersatz · ${ids.length} Übungen im Wechsel</p>${head}${boxes}${adders}</section>`;
-    }).join("");
-    const empty = session.sets.length ? "" : '<p class="hint pad">In diesem Training ist keine Übung mehr. Füg eine hinzu oder brich das Training ab.</p>';
-    const foot = app2.ui.trainConfirm ? `<div class="confirm"><p>Training abbrechen? Die Eingaben dieses Trainings gehen verloren.</p><button class="secondary danger" data-action="train-cancel-yes">Training verwerfen</button><button class="secondary" data-action="train-cancel-no">Weiter trainieren</button></div>` : `<button class="primary" data-action="train-finish"${session.sets.length ? "" : " disabled"}>Training abschließen</button><button class="textbtn center" data-action="train-cancel">Abbrechen</button>`;
-    return `<div class="view">
-<header class="head train-head"><p class="date">Training läuft · ${sum2.sets} von ${sum2.total} Sätzen${changed ? " · Plan geändert" : ""}</p>
-<div class="head-row"><h1 class="title">${esc(session.planName)}</h1><p class="timer num" id="timer" role="timer" aria-label="Dauer">${clock2(Date.now() - session.start)}</p></div>
-<div class="track" aria-hidden="true"><div style="width:${sum2.total ? Math.round(sum2.sets / sum2.total * 100) : 0}%"></div></div></header>
-<div class="body train-body">${cards}${empty}<button class="addbtn" data-action="ex-add">${icon.plus()}Übung hinzufügen</button><div class="stack train-foot">${foot}</div></div></div>`;
-  }
-  function trainingView(app2) {
-    const session = trainingOf(app2.data).active;
-    return session ? active(app2, session) : overview(app2);
-  }
-  function addExerciseSheet(app2, sheet) {
-    const session = trainingOf(app2.data).active;
-    if (!session) return "";
-    const all = allExercises(app2.data);
-    const shown = sheet.tag ? all.filter((e) => e.tags.includes(sheet.tag)) : all;
-    const chips = ["", ...TAGS].map((t) => `<button type="button" data-action="ex-add-tag" data-tag="${t}" aria-pressed="${(sheet.tag ?? "") === t}">${t || "Alle"}</button>`).join("");
-    const rows = shown.map((e) => `<button type="button" class="exrow choose" data-action="ex-add-pick" data-id="${esc(e.id)}" aria-pressed="${sheet.exerciseId === e.id}"><span><b>${esc(e.name)}</b>${tags(e.tags)}</span><i class="radio-dot" aria-hidden="true">${icon.check(14)}</i></button>`).join("");
-    const lastSet = session.sets[session.sets.length - 1];
-    const picked = exerciseById(app2.data, sheet.exerciseId);
-    const superset = !lastSet ? "" : `<button type="button" class="toggle" data-action="ex-add-super" aria-pressed="${sheet.superset}"><i aria-hidden="true"></i>Als Supersatz mit „${esc(exerciseName(app2.data, lastSet.ex))}“</button>`;
-    return `<div class="layer" data-action="backdrop"><form class="page" data-form="ex-add" role="dialog" aria-modal="true" aria-labelledby="exadd-title" novalidate>
-<div class="page-top"><button type="button" data-action="close">Abbrechen</button></div>
-<div class="page-title"><h1 class="title" id="exadd-title">Übung hinzufügen</h1><p class="date plain">${esc(session.planName)} · kommt ans Ende des Trainings</p></div>
-<div class="page-body">
-<div class="chips wrap" role="group" aria-label="Körperbereich">${chips}</div>
-<div class="card">${rows || '<p class="hint pad">Keine Übung für diesen Körperbereich.</p>'}</div>
-</div>
-<div class="page-foot stack">
-<div class="stepper small"><button type="button" data-action="ex-add-sets" data-step="-1" aria-label="Weniger Sätze"${sheet.sets <= 1 ? " disabled" : ""}>${icon.minus()}</button><p><b>${sheet.sets}</b> ${sheet.sets === 1 ? "Satz" : "Sätze"}</p><button type="button" data-action="ex-add-sets" data-step="1" aria-label="Mehr Sätze"${sheet.sets >= MAX_SETS ? " disabled" : ""}>${icon.plus()}</button></div>
-${superset}
-<button type="submit" class="primary"${picked ? "" : " disabled"}>${picked ? `${esc(picked.name)} hinzufügen` : "Übung wählen"}</button>
-</div>
-</form></div>`;
-  }
-  function removeExerciseSheet(app2, sheet) {
-    const session = trainingOf(app2.data).active;
-    if (!session) return "";
-    const name = exerciseName(app2.data, sheet.exerciseId);
-    const done = session.sets.filter((s) => s.ex === sheet.exerciseId && s.g === sheet.g && (s.done || s.w !== null || s.r !== null));
-    const lost = !done.length ? "<p>Für diese Übung ist noch nichts eingetragen.</p>" : `<p>${done.length === 1 ? "1 eingetragener Satz geht" : `${done.length} eingetragene Sätze gehen`} verloren:</p>${done.map((s) => `<p class="hint">Satz ${s.n} · ${valueText(s.w, s.r) || "ohne Werte"}</p>`).join("")}`;
-    return `<div class="layer" data-action="backdrop"><div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="exrm-title">
-<div class="grab" aria-hidden="true"></div>
-<div class="sheet-head"><h1 id="exrm-title">${esc(name)} entfernen?</h1><p class="date">Nur aus diesem Training</p></div>
-<div class="card infobox">${lost}</div>
-<p class="hint u-inset">Ob die Übung auch aus dem Plan verschwindet, entscheidest du beim Abschließen.</p>
-<button type="button" class="secondary danger" data-action="ex-remove-yes">Übung entfernen</button>
-<button type="button" class="secondary" data-action="close">Doch nicht</button>
-</div></div>`;
-  }
-  function finishSheet(app2, sheet) {
-    const session = trainingOf(app2.data).active;
-    if (!session) return "";
-    const sum2 = sessionSummary(session);
-    const c = sessionChanges(app2.data);
-    const plan = planById(app2.data, session.planId);
-    const setsText = (n) => `${n} ${n === 1 ? "Satz" : "Sätze"}`;
-    const lines2 = [
-      ...c.added.map((x) => `<p class="chg add">${icon.plus(16)}<span>${esc(exerciseName(app2.data, x.exerciseId))} · ${setsText(x.sets)}</span></p>`),
-      ...c.removed.map((x) => `<p class="chg del">${icon.minus(16)}<span>${esc(exerciseName(app2.data, x.exerciseId))} · ${setsText(x.sets)}</span></p>`),
-      ...c.resized.map((x) => `<p class="chg">${x.to > x.from ? icon.up(16) : icon.down(16)}<span>${esc(exerciseName(app2.data, x.exerciseId))} · ${setsText(x.to)} statt ${x.from}</span></p>`)
-    ].join("");
-    const option = (mode, title, text3, extra = "") => `<div class="option${sheet.mode === mode ? " on" : ""}"><button type="button" data-action="finish-mode" data-mode="${mode}" aria-pressed="${sheet.mode === mode}"><i class="radio-dot ring" aria-hidden="true"></i><span><b>${title}</b><span>${text3}</span></span></button>${sheet.mode === mode ? extra : ""}</div>`;
-    const nameField = `<div class="field"><label class="sr" for="fin-name">Name des neuen Plans</label><input class="input" id="fin-name" data-field="name" maxlength="60" autocomplete="off" value="${esc(sheet.name)}">${sheet.error ? `<p class="error" role="alert">${sheet.error}</p>` : ""}</div>`;
-    const planName = esc(session.planName);
-    const submit = { once: "Training abschließen", update: "Abschließen und Plan ändern", new: "Abschließen und Plan speichern" }[sheet.mode];
-    return `<div class="layer" data-action="backdrop"><form class="sheet" data-form="finish" role="dialog" aria-modal="true" aria-labelledby="fin-title" novalidate>
-<div class="grab" aria-hidden="true"></div>
-<div class="sheet-head"><h1 id="fin-title">Training abschließen</h1><p class="date">${planName} · ${sum2.minutes} Minuten · ${sum2.sets} ${sum2.sets === 1 ? "Satz" : "Sätze"}</p></div>
-<div class="field"><span class="flabel">Was du heute geändert hast</span><div class="card infobox">${lines2}</div></div>
-<div class="field"><span class="flabel">Was soll mit dem Plan passieren?</span>
-${option("once", "Nur dieses Mal", `Der Plan „${planName}“ bleibt, wie er war.`)}
-${plan ? option("update", "Plan dauerhaft ändern", `„${planName}“ hat ab dem nächsten Training diese Übungen.`) : ""}
-${option("new", "Als neuen Plan speichern", `„${planName}“ bleibt, der geänderte Ablauf kommt als eigener Plan dazu.`, nameField)}
-</div>
-<button type="submit" class="primary">${submit}</button>
-<button type="button" class="secondary" data-action="close">Weiter trainieren</button>
-</form></div>`;
-  }
-  function planDraft(app2, plan) {
-    if (plan) return { ...plan, items: plan.items.map((i) => ({ ...i })) };
-    const kraft = app2.data.habits.find((h) => /kraft/i.test(h.name));
-    return { id: null, name: "", habitId: kraft?.id ?? "", items: [{ exerciseId: "", sets: 3, link: false }] };
-  }
-  function exerciseSelect(app2, item, i) {
-    const all = allExercises(app2.data);
-    const byTag = TAGS.map((tag) => [tag, all.filter((e) => e.tags[0] === tag)]).filter(([, list3]) => list3.length);
-    const known2 = all.some((e) => e.id === item.exerciseId);
-    return `<select class="input" aria-label="Übung ${i + 1}" data-change="plan-ex" data-i="${i}">
-<option value=""${item.exerciseId ? "" : " selected"}>Übung wählen …</option>
-${item.exerciseId && !known2 ? `<option value="${esc(item.exerciseId)}" selected>Gelöschte Übung</option>` : ""}
-${byTag.map(([tag, list3]) => `<optgroup label="${tag}">${list3.map((e) => `<option value="${esc(e.id)}"${e.id === item.exerciseId ? " selected" : ""}>${esc(e.name)}</option>`).join("")}</optgroup>`).join("")}
-</select>`;
-  }
-  function planForm(app2, sheet) {
-    const { draft: d, errors } = sheet;
-    const itemHtml = d.items.map((item, i) => {
-      const exercise = exerciseById(app2.data, item.exerciseId);
-      const last = i === d.items.length - 1;
-      const linkedAbove = i > 0 && d.items[i - 1].link;
-      return `<div class="pitem${linkedAbove ? " linked" : ""}">
-${exerciseSelect(app2, item, i)}
-${exercise ? tags(exercise.tags) : ""}
-<div class="pitem-row">
-<div class="stepper small"><button type="button" data-action="plan-sets" data-i="${i}" data-step="-1" aria-label="Weniger Sätze"${item.sets <= 1 ? " disabled" : ""}>${icon.minus()}</button><p><b>${item.sets}</b> ${item.sets === 1 ? "Satz" : "Sätze"}</p><button type="button" data-action="plan-sets" data-i="${i}" data-step="1" aria-label="Mehr Sätze"${item.sets >= 10 ? " disabled" : ""}>${icon.plus()}</button></div>
-<button type="button" class="iconbtn" data-action="plan-move" data-i="${i}" data-step="-1" aria-label="Nach oben"${i === 0 ? " disabled" : ""}>${icon.up()}</button>
-<button type="button" class="iconbtn" data-action="plan-move" data-i="${i}" data-step="1" aria-label="Nach unten"${last ? " disabled" : ""}>${icon.down()}</button>
-<button type="button" class="textbtn danger narrow" data-action="plan-drop" data-i="${i}">Entfernen</button>
-</div>
-${last ? "" : `<button type="button" class="toggle" data-action="plan-link" data-i="${i}" aria-pressed="${item.link}"><i aria-hidden="true"></i>Supersatz mit der nächsten Übung</button>`}
-</div>`;
-    });
-    const boxes = [];
-    d.items.forEach((item, i) => {
-      if (i > 0 && d.items[i - 1].link) boxes[boxes.length - 1].push(itemHtml[i]);
-      else boxes.push([itemHtml[i]]);
-    });
-    const items = boxes.map((box) => box.length > 1 ? `<div class="superbox"><p class="super">Supersatz · ${box.length} Übungen im Wechsel</p>${box.join("")}</div>` : box[0]).join("");
-    const habits = app2.data.habits.map((h) => `<option value="${h.id}"${h.id === d.habitId ? " selected" : ""}>${esc(h.name)}</option>`).join("");
-    const remove = !d.id ? "" : sheet.confirmDelete ? `<div class="confirm"><p>Plan „${esc(d.name)}“ löschen? Die bisherigen Trainings bleiben im Verlauf.</p><button type="button" class="secondary danger" data-action="plan-delete-yes">Plan löschen</button><button type="button" class="secondary" data-action="plan-delete-no">Doch nicht</button></div>` : '<button type="button" class="textbtn danger" data-action="plan-delete-ask">Plan löschen</button>';
-    return `<div class="layer" data-action="backdrop"><form class="page" data-form="plan" role="dialog" aria-modal="true" aria-labelledby="plan-title" novalidate>
-<div class="page-top"><button type="button" data-action="close">Abbrechen</button></div>
-<div class="page-title"><h1 class="title" id="plan-title">${d.id ? "Plan bearbeiten" : "Neuer Trainingsplan"}</h1></div>
-<div class="page-body">
-<div class="field"><label for="p-name">Name</label><input class="input" id="p-name" data-field="name" maxlength="60" autocomplete="off" value="${esc(d.name)}" placeholder="z. B. Oberkörper">${err2(errors, "name")}</div>
-<div class="field"><span class="flabel">Übungen und Sätze</span><div class="pitems">${items}</div>${err2(errors, "items")}
-<div class="plan-add"><button type="button" class="textbtn" data-action="plan-add">${icon.plus()}Übung hinzufügen</button>
-${d.items.length ? `<button type="button" class="textbtn" data-action="plan-add-super">${icon.plus()}Als Supersatz anhängen</button>` : ""}</div>
-<p class="hint inset">Supersatz: Die Übungen wechseln sich Satz für Satz ab, zum Beispiel Bankdrücken 1, Rudern 1, Bankdrücken 2, Rudern 2. Du kannst auch mehr als zwei Übungen verbinden.</p></div>
-<div class="field"><label for="p-habit">Beim Abschluss abhaken</label><select class="input" id="p-habit" data-change="plan-habit"><option value="">Nichts abhaken</option>${habits}</select></div>
-${remove}
-</div>
-<div class="page-foot"><button type="submit" class="primary">Plan speichern</button></div>
-</form></div>`;
-  }
-  function libraryPage(app2, sheet) {
-    const custom = new Set(trainingOf(app2.data).custom.map((e) => e.id));
-    const all = allExercises(app2.data);
-    const shown = sheet.tag ? all.filter((e) => e.tags.includes(sheet.tag)) : all;
-    const chips = ["", ...TAGS].map((t) => `<button type="button" data-action="library-tag" data-tag="${t}" aria-pressed="${(sheet.tag ?? "") === t}">${t || "Alle"}</button>`).join("");
-    const rows = shown.map((e) => `<button class="exrow" data-action="exercise-info" data-id="${esc(e.id)}"><span><b>${esc(e.name)}${custom.has(e.id) ? " <small>eigene</small>" : ""}</b>${tags(e.tags)}</span>${icon.right()}</button>`).join("");
-    const cardio = sheet.section === "ausdauer";
-    const strength = `<section class="know"><h2 class="label">Komplette Workouts mit Kurzhanteln</h2><div class="card">${WORKOUTS.map((w) => `<a class="workout" href="https://www.youtube.com/watch?v=${w.id}" target="_blank" rel="noopener"><span><b>${esc(w.about)}</b><span>${VIDEO_SOURCE} · „${esc(w.title)}“</span></span><i aria-hidden="true">↗</i></a>`).join("")}</div></section>
-<h2 class="label snug">Einzelne Übungen</h2>
-<div class="chips wrap" role="group" aria-label="Körperbereich">${chips}</div>
-<div class="card">${rows || '<p class="hint pad">Keine Übung für diesen Körperbereich.</p>'}</div>
-<button type="button" class="secondary" data-action="exercise-new">Eigene Übung anlegen</button>
-<p class="hint">Bilder: free-exercise-db (gemeinfrei). Videos: YouTube-Kanal von ${VIDEO_SOURCE}.</p>`;
-    return `<div class="layer" data-action="backdrop"><div class="page" role="dialog" aria-modal="true" aria-labelledby="lib-title">
-<div class="page-top"><button type="button" data-action="close">Schließen</button></div>
-<div class="page-title"><h1 class="title" id="lib-title">Wissen</h1><p class="date plain">${cardio ? "Ausdauer: Grundlagen, Arten und Einheiten" : "Übungen für Kurzhanteln und Hantelbank: Ausführung, Tipps und Videos"}</p></div>
-<div class="page-body end">
-<div class="seg"><button type="button" data-action="library-section" data-section="kraft" aria-pressed="${!cardio}">Kraft</button><button type="button" data-action="library-section" data-section="ausdauer" aria-pressed="${cardio}">Ausdauer</button></div>
-${cardio ? cardioOverview() : strength}
-</div></div></div>`;
-  }
-  function exercisePage(app2, sheet) {
-    const e = exerciseById(app2.data, sheet.id);
-    if (!e) return libraryPage(app2, sheet);
-    const link = videoLink(app2.data, e);
-    const source = { own: "Dein eigener Link", video: `${VIDEO_SOURCE} · „${link.title}“`, search: "Für diese Übung ist noch kein Video hinterlegt. Der Knopf öffnet die YouTube-Suche." }[link.kind];
-    const list3 = (title, items, ordered) => items?.length ? `<section class="know"><h2 class="label">${title}</h2><${ordered ? "ol" : "ul"}>${items.map((t) => `<li>${esc(t)}</li>`).join("")}</${ordered ? "ol" : "ul"}></section>` : "";
-    const empty = !e.how?.length && !e.tips?.length ? '<p class="hint">Zu dieser Übung hast du noch keine Beschreibung hinterlegt.</p>' : "";
-    return `<div class="layer" data-action="backdrop"><div class="page" role="dialog" aria-modal="true" aria-labelledby="know-title">
-<div class="page-top"><button type="button" data-action="${sheet.back ? "library" : "close"}">${sheet.back ? "Zurück" : "Schließen"}</button></div>
-<div class="page-title"><h1 class="title" id="know-title">${esc(e.name)}</h1>${tags(e.tags)}</div>
-<div class="page-body end">
-<div class="know-video"><a class="primary" href="${esc(link.url)}" target="_blank" rel="noopener">${link.kind === "search" ? "Auf YouTube suchen" : "Video ansehen"} ↗</a><p class="hint">${esc(source)}</p></div>
-${figure(e.id, e.name)}
-${list3("So geht die Übung", e.how, true)}${list3("Tipps", e.tips, false)}${empty}
-<button type="button" class="secondary" data-action="exercise-edit" data-id="${esc(e.id)}">${e.builtin ? "Eigenen Video-Link hinterlegen" : "Übung bearbeiten"}</button>
-</div></div></div>`;
-  }
-  function exerciseDraft(app2, id) {
-    const e = id ? exerciseById(app2.data, id) : null;
-    return { id: e?.id ?? null, builtin: Boolean(e?.builtin), name: e?.name ?? "", tags: e ? [...e.tags] : [], how: e && !e.builtin ? (e.how ?? []).join("\n") : "", tips: e && !e.builtin ? (e.tips ?? []).join("\n") : "", video: id && trainingOf(app2.data).videos[id] || "" };
-  }
-  function exerciseForm(app2, sheet) {
-    const { draft: d, errors } = sheet;
-    const chips = TAGS.map((t) => `<button type="button" data-action="exercise-tag" data-tag="${t}" aria-pressed="${d.tags.includes(t)}">${t}</button>`).join("");
-    return `<div class="layer" data-action="backdrop"><form class="page" data-form="exercise" role="dialog" aria-modal="true" aria-labelledby="ex-title" novalidate>
-<div class="page-top"><button type="button" data-action="${d.id ? "exercise-info" : "library"}" data-id="${esc(d.id ?? "")}">Zurück</button></div>
-<div class="page-title"><h1 class="title" id="ex-title">${d.builtin ? esc(d.name) : d.id ? "Übung ändern" : "Eigene Übung"}</h1></div>
-<div class="page-body">
-${d.builtin ? "" : `<div class="field"><label for="e-name">Name</label><input class="input" id="e-name" data-field="name" maxlength="60" autocomplete="off" value="${esc(d.name)}">${err2(errors, "name")}</div>
-<div class="field"><span class="flabel">Körperbereiche</span><div class="chips wrap">${chips}</div>${err2(errors, "tags")}</div>
-<div class="field"><label for="e-how">So geht die Übung</label><textarea class="input area" id="e-how" data-field="how" rows="4" placeholder="Ein Schritt pro Zeile">${esc(d.how)}</textarea></div>
-<div class="field"><label for="e-tips">Tipps</label><textarea class="input area" id="e-tips" data-field="tips" rows="3" placeholder="Ein Tipp pro Zeile">${esc(d.tips)}</textarea></div>`}
-<div class="field"><label for="e-video">${d.builtin ? "Eigener Link zum Video" : "Link zum Video"}</label><input class="input" id="e-video" data-field="video" inputmode="url" autocomplete="off" value="${esc(d.video)}" placeholder="https://www.youtube.com/watch?v=…">
-<p class="hint inset">${d.builtin ? "Dein Link ersetzt das mitgelieferte Video. Feld leeren, um wieder das mitgelieferte zu nutzen." : "Ohne Link führt die Übung zur YouTube-Suche."}</p>${err2(errors, "video")}</div>
-${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action="exercise-delete">Übung löschen</button>' : ""}
-</div>
-<div class="page-foot"><button type="submit" class="primary">Speichern</button></div>
-</form></div>`;
-  }
-
   // src/ui/training-actions.js
-  function createTrainingController({ app: app2, root: root2, apply: apply2, applyQuiet: applyQuiet2, flushQuiet: flushQuiet2, render: render2, renderLayer: renderLayer2, openSheet: openSheet2, closeSheet: closeSheet2, showSnack: showSnack2 }) {
-    const openLibrary = () => openSheet2({ kind: "library", tag: app2.ui.libraryTag, section: app2.ui.librarySection });
+  function createTrainingController({ app: app2, root: root2, apply: apply2, applyQuiet: applyQuiet2, flushQuiet: flushQuiet2, go: go2, render: render2, renderLayer: renderLayer2, openSheet: openSheet2, closeSheet: closeSheet2, showSnack: showSnack2 }) {
+    const openLibrary = () => {
+      closeSheet2();
+      go2({ name: "training", sub: "wissen" });
+    };
     const openPlan = (plan, focus) => openSheet2({ kind: "plan", draft: planDraft(app2, plan), errors: {}, confirmDelete: false }, focus);
     const sameButton = (el) => `[data-action="${el.dataset.action}"][data-i="${el.dataset.i}"]${el.dataset.step ? `[data-step="${el.dataset.step}"]` : ""}`;
     const editPlan = (change2, focus) => (el) => {
@@ -5545,16 +5918,20 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
       showSnack2(`Training abgeschlossen${tick ? ` · ${habit.name} abgehakt` : ""}${planNote}`);
       apply2((s) => {
         const next = finishSession(s, now, plan);
-        return tick ? setEntry(next, habit.id, day, targetOn(habit, day)) : next;
+        return tick ? setEntry(next, habit.id, day, targetOn2(habit, day)) : next;
       });
       window.scrollTo(0, 0);
     }
+    const showSession = () => {
+      if (app2.route.name === "training") window.scrollTo(0, 0);
+      else go2({ name: "training" });
+    };
     function askFinish() {
       const session = trainingOf(app2.data).active;
       if (!session || !session.sets.length) return;
       if (!sessionChanges(app2.data).changed) return finish();
       flushQuiet2();
-      openSheet2({ kind: "finish", mode: "once", name: `${session.planName} (neu)`, error: "" });
+      openSheet2({ kind: "finish", mode: "once", name: session.planId ? `${session.planName} (neu)` : "", error: "" });
     }
     function submitFinish() {
       const sheet = app2.ui.sheet;
@@ -5618,18 +5995,20 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
       // Wissen und Übungen
       library: openLibrary,
       "library-section": (el) => {
-        app2.ui.librarySection = el.dataset.section;
-        app2.ui.sheet.section = el.dataset.section;
-        renderLayer2(`[data-action="library-section"][data-section="${el.dataset.section}"]`);
+        app2.ui.librarySection = el.dataset.section === "ausdauer" ? "ausdauer" : "kraft";
+        render2();
       },
       "cardio-info": (el) => openSheet2({ kind: "cardio", id: el.dataset.id }),
       "library-tag": (el) => {
         app2.ui.libraryTag = el.dataset.tag;
-        app2.ui.sheet.tag = el.dataset.tag;
-        renderLayer2(`[data-action="library-tag"][data-tag="${el.dataset.tag}"]`);
+        render2();
       },
-      // Aus dem laufenden Training heraus schließt die Seite wieder, aus der Liste führt sie dorthin zurück.
-      "exercise-info": (el) => el.dataset.id ? openSheet2({ kind: "know", id: el.dataset.id, back: app2.ui.sheet !== null }) : openLibrary(),
+      "log-filter": (el) => {
+        app2.ui.logFilter = el.dataset.filter;
+        app2.ui.openSession = null;
+        render2();
+      },
+      "exercise-info": (el) => el.dataset.id ? openSheet2({ kind: "know", id: el.dataset.id, back: app2.route.name === "training" && app2.route.sub === "wissen" && !trainingOf(app2.data).active }) : openLibrary(),
       "exercise-new": () => openSheet2({ kind: "exercise", draft: exerciseDraft(app2, null), errors: {} }, "#e-name"),
       "exercise-edit": (el) => openSheet2({ kind: "exercise", draft: exerciseDraft(app2, el.dataset.id), errors: {} }, "#e-video"),
       "exercise-tag": (el) => {
@@ -5648,7 +6027,12 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
         const { id } = el.dataset;
         resetSession();
         apply2((s) => startSession(s, id, app2.today));
-        window.scrollTo(0, 0);
+        showSession();
+      },
+      "train-free": () => {
+        resetSession();
+        apply2((s) => startFreeSession(s, app2.today));
+        showSession();
       },
       "train-finish": askFinish,
       "finish-mode": editSheet((sheet, el) => {
@@ -5749,93 +6133,19 @@ ${d.id && !d.builtin ? '<button type="button" class="textbtn danger" data-action
         const el = document.getElementById("timer");
         const session = app2.data.training?.active;
         if (!el || !session) return;
-        const text3 = clock2(Date.now() - session.start);
+        const text3 = clock(Date.now() - session.start);
         if (el.textContent !== text3) el.textContent = text3;
       }, 250);
     }
     return {
       actions: actions2,
       forms: { plan: savePlan2, exercise: saveExercise2, "ex-add": submitAddExercise, finish: submitFinish },
-      sheets: { plan: planForm, library: libraryPage, exercise: exerciseForm, know: exercisePage, cardio: cardioPage, "ex-add": addExerciseSheet, "ex-remove": removeExerciseSheet, finish: finishSheet },
+      sheets: { plan: planForm, exercise: exerciseForm, know: exercisePage, cardio: cardioPage, "ex-add": addExerciseSheet, "ex-remove": removeExerciseSheet, finish: finishSheet },
       onInput,
       onChange,
       startClock
     };
   }
-
-  // src/ui/uebersicht.js
-  var active2 = (app2) => app2.data.habits.filter((h) => !h.paused);
-  function nav(prevAction, nextAction, label, nextDisabled, prevLabel, nextLabel) {
-    return `<div class="u-flex">
-<button class="iconbtn" data-action="${prevAction}" aria-label="${prevLabel}">${icon.left(22)}</button>
-<button class="iconbtn" data-action="${nextAction}" aria-label="${nextLabel}"${nextDisabled ? " disabled" : ""}>${icon.right(22)}</button>
-</div>`;
-  }
-  function weekView(app2) {
-    const { data: data2, today: today2 } = app2;
-    const days = weekDays(app2.ui.week);
-    const head = days.map((d, i) => `<button class="dayhead${d === today2 ? " today" : ""}" data-action="jump-day" data-day="${d}" aria-label="${longDate(d)} öffnen"><span>${WD_SHORT[i]}</span><b>${dayOfMonth(d)}</b></button>`).join("");
-    const rows = active2(app2).map((h) => {
-      const entries = entriesOf(data2, h.id);
-      const meta = weeklyOn(h, days[0]) ? `${weekDoneCount(h, entries, days[0])} von ${scheduleOn(h, days[0]).times} in der Woche` : streakText(h, entries, today2);
-      const cells = days.map((d, i) => {
-        const s = cellState(h, entries, d, today2);
-        return `<button class="cell ${s}${d === today2 ? " is-today" : ""}" data-action="cell" data-id="${h.id}" data-day="${d}" aria-label="${esc(h.name)}, ${WD_SHORT[i]} ${dayOfMonth(d)}.: ${CELL_LABEL[s]}">${icon.check(18)}</button>`;
-      }).join("");
-      return `<div class="hrow"><div class="hrow-head"><button class="hrow-name" data-action="open" data-id="${h.id}">${esc(h.name)}</button><p class="hrow-meta">${esc(meta)}</p></div><div class="grid7">${cells}</div>${days.some((d) => activeSprint(h, d)) ? '<div class="sprintline" role="img" aria-label="In dieser Woche läuft ein Sprint"></div>' : ""}</div>`;
-    }).join("");
-    const totals = days.map((d) => {
-      const s = dayStatus(data2, d);
-      if (d > today2 || !s.due) return "<span></span>";
-      return `<span class="num${s.complete ? " full" : ""}">${s.done}/${s.due}</span>`;
-    }).join("");
-    return `<div class="week"><div class="grid7">${head}</div>${rows}
-<div class="totals"><div class="grid7">${totals}</div><p class="hint">Tägliche Gewohnheiten je Tag. Wochenziele zählen in ihrer Zeile. Tipp auf einen Tag oben, um ihn unter „Heute“ zu öffnen.</p></div></div>`;
-  }
-  function monthView2(app2) {
-    const { data: data2, today: today2 } = app2;
-    const month = app2.ui.month;
-    let complete2 = 0;
-    const cells = monthGrid(month).map((d) => {
-      if (!d) return "<div></div>";
-      const s = dayStatus(data2, d);
-      let cls = "plain";
-      if (d > today2) cls = "future";
-      else if (s.complete) {
-        cls = "done";
-        complete2 += 1;
-      } else if (s.due && s.done / s.due >= 0.5) cls = "partial";
-      else if (s.due && d < today2) cls = "missed";
-      const label = d > today2 ? "kommt noch" : s.due ? `${s.done} von ${s.due} erledigt` : "nichts fällig";
-      return `<button class="calcell ${cls}${d === today2 ? " is-today" : ""}" data-action="jump-day" data-day="${d}" aria-label="${dayOfMonth(d)}. ${monthName(d)}: ${label}. Öffnen">${dayOfMonth(d)}</button>`;
-    }).join("");
-    const lines2 = active2(app2).map((h) => `<div><p>${esc(h.name)}</p><p class="num">${monthText(h, entriesOf(data2, h.id), month, today2)}</p></div>`).join("");
-    return `<div class="cal">
-<div class="grid7">${WD_SHORT.map((w) => `<span class="wd">${w}</span>`).join("")}</div>
-<div class="grid7">${cells}</div>
-<div class="legend"><span><i class="done"></i>Komplett</span><span><i class="partial"></i>Teilweise</span><span><i class="missed"></i>Unter der Hälfte</span></div>
-<p class="hint">Tipp auf einen Tag, um ihn unter „Heute“ zu öffnen.</p>
-</div>
-<div class="stack u-mt">
-<div class="u-between"><h2 class="label u-flush">Im ${monthName(month)}</h2><p class="hint">${complete2 === 1 ? "1 kompletter Tag" : `${complete2} komplette Tage`}</p></div>
-<div class="card lines">${lines2}</div>
-</div>`;
-  }
-  function uebersicht(app2) {
-    const isWeek = app2.ui.mode === "woche";
-    const days = weekDays(app2.ui.week);
-    const sub = isWeek ? `KW ${isoWeek(app2.ui.week)} · ${dayOfMonth(days[0])}.${monthName(days[0]) === monthName(days[6]) ? "" : ` ${monthName(days[0])}`} bis ${dayOfMonth(days[6])}. ${monthName(days[6])}` : monthLabel(app2.ui.month);
-    const controls = isWeek ? nav("week-prev", "week-next", "", false, "Vorige Woche", "Nächste Woche") : nav("month-prev", "month-next", "", false, "Voriger Monat", "Nächster Monat");
-    const body = !active2(app2).length ? '<p class="hint u-pad-m">Sobald du eine Gewohnheit angelegt hast, siehst du hier Woche und Monat.</p>' : isWeek ? weekView(app2) : monthView2(app2);
-    return `<div class="view">
-<header class="head u-pr"><div class="head-row"><div><p class="date">${sub}</p><h1>Übersicht</h1></div>${controls}</div></header>
-<div class="body gap20 u-gap-m">
-<div class="seg u-mx-s"><button data-action="mode" data-mode="woche" aria-pressed="${isWeek}">Woche</button><button data-action="mode" data-mode="monat" aria-pressed="${!isWeek}">Monat</button></div>
-${body}
-</div></div>`;
-  }
-  var shiftWeek = (day, n) => addDays(day, 7 * n);
-  var shiftMonth = (day, n) => addMonths(day, n);
 
   // src/ui/app.js
   var store = createStore(browserStorage());
@@ -5847,7 +6157,7 @@ ${body}
     today: day0,
     examples,
     route: { name: "heute" },
-    ui: { mode: "woche", week: day0, month: day0, day: day0, pickMode: "woche", pickMonth: day0, detailMonth: day0, detailTab: "sprints", sprintConfirm: false, showDone: false, sheet: null, snack: null, openNotes: [], openSession: null, libraryTag: "", librarySection: "kraft", trainConfirm: false, welcome: false, dashPeriod: "wochen4" }
+    ui: { mode: "woche", week: day0, month: day0, day: day0, pickMode: "woche", pickMonth: day0, detailMonth: day0, detailTab: "sprints", sprintConfirm: false, showDone: false, sheet: null, snack: null, openNotes: [], openSession: null, libraryTag: "", librarySection: "kraft", logFilter: "alle", trainConfirm: false, welcome: false, dashPeriod: "wochen4" }
   };
   app.ui.welcome = store.fresh && Boolean(examples);
   var root = document.getElementById("root");
@@ -5872,21 +6182,30 @@ ${body}
     render();
   });
   app.install = install.status();
+  var SUBS = {
+    training: ["plaene", "aktivitaeten", "wissen"],
+    verlauf: ["ueberblick", "gewohnheiten", "bewegung", "essen"],
+    einstellungen: ["", "gewohnheiten", "garmin", "produktdatenbank", "vorrat", "sicherung", "version"]
+  };
+  var OLD_ROUTES = { kalorien: { name: "essen" }, uebersicht: { name: "verlauf", sub: "gewohnheiten" }, dashboard: { name: "verlauf", sub: "bewegung" } };
   function parseHash(hash) {
-    const name = hash.replace(/^#/, "");
-    if (name === "uebersicht" || name === "einstellungen" || name === "training" || name === "dashboard" || name === "kalorien") return { name };
+    const [name, sub = ""] = hash.replace(/^#/, "").split("/");
     if (name.startsWith("g-")) return { name: "gewohnheit", id: name.slice(2) };
+    if (OLD_ROUTES[name]) return { ...OLD_ROUTES[name] };
+    if (name === "essen") return { name };
+    if (SUBS[name]) return { name, sub: SUBS[name].includes(sub) ? sub : SUBS[name][0] };
     return { name: "heute" };
   }
   function hashOf(route) {
-    return route.name === "gewohnheit" ? `#g-${route.id}` : `#${route.name}`;
+    if (route.name === "gewohnheit") return `#g-${route.id}`;
+    return route.sub ? `#${route.name}/${route.sub}` : `#${route.name}`;
   }
   function go(route) {
-    app.route = route;
+    app.route = parseHash(hashOf(route));
     if (route.name === "gewohnheit") app.ui.detailMonth = app.today;
     app.ui.sprintConfirm = false;
     try {
-      if (location.hash !== hashOf(route)) location.hash = hashOf(route);
+      if (location.hash !== hashOf(app.route)) location.hash = hashOf(app.route);
     } catch {
     }
     render();
@@ -5899,11 +6218,10 @@ ${body}
     document.getElementById("theme-color")?.setAttribute("content", dark ? "#0E1012" : "#F5F6F7");
   }
   function viewHtml() {
-    if (app.route.name === "uebersicht") return uebersicht(app);
     if (app.route.name === "einstellungen") return einstellungen(app);
     if (app.route.name === "training") return trainingView(app);
-    if (app.route.name === "dashboard") return dashboard(app);
-    if (app.route.name === "kalorien") return kalorienView(app);
+    if (app.route.name === "verlauf") return verlauf(app);
+    if (app.route.name === "essen") return kalorienView(app);
     if (app.route.name === "gewohnheit") return gewohnheit(app, app.route.id);
     return heute(app);
   }
@@ -5919,24 +6237,27 @@ ${body}
     if (app.ui.welcome) return startView();
     const section2 = app.route.name === "gewohnheit" ? "heute" : app.route.name;
     const cur = (name) => section2 === name ? ' aria-current="page"' : "";
-    const tabs = [["heute", "Heute", icon.today()], ["uebersicht", "Übersicht", icon.overview()], ["training", "Training", icon.training()], ["kalorien", "Kalorien", icon.food()], ["dashboard", "Dashboard", icon.dashboard()]];
-    const top = [...tabs, ["einstellungen", "Einstellungen"]];
+    const tabs = [["heute", "Heute", icon.today()], ["essen", "Essen", icon.food()], null, ["training", "Training", icon.training()], ["verlauf", "Verlauf", icon.overview()]];
+    const top = [...tabs.filter(Boolean), ["einstellungen", "Einstellungen"]];
+    const tab = (t) => t ? `<button class="tab" data-action="go" data-route="${t[0]}"${cur(t[0])}>${t[2]}${t[1]}</button>` : `<div class="plusslot"><button class="plusbtn" data-action="plus" aria-label="Eintragen">${icon.plus(26)}</button></div>`;
     const snack = app.ui.snack ? `<div class="snack"><p>${esc(app.ui.snack.text)}</p>${app.ui.snack.noteFor ? `<button data-action="note" data-id="${app.ui.snack.noteFor.id}" data-day="${app.ui.snack.noteFor.day}">Notiz</button>` : ""}${app.ui.snack.undo ? '<button data-action="undo">Rückgängig</button>' : ""}</div>` : "";
     return `<div class="shell">
 <header class="topbar"><p class="brand">Gewohnheiten</p>
 <nav class="topnav" aria-label="Bereiche">${top.map(([n, l]) => `<button data-action="go" data-route="${n}"${cur(n)}>${l}</button>`).join("")}</nav>
+<button class="topplus" data-action="plus">${icon.plus(16)}Eintragen</button>
 <p class="topdate">${longDate(app.today)}</p></header>
 ${bannerHtml()}
 <button class="gear" data-action="go" data-route="einstellungen" aria-label="Einstellungen"${cur("einstellungen")}>${icon.gear()}</button>
 <main>${viewHtml()}</main>
 <div class="snack-wrap" aria-live="polite">${snack}</div>
-<nav class="tabbar" aria-label="Bereiche"><div class="tabbar-inner">${tabs.map(([n, l, i]) => `<button class="tab" data-action="go" data-route="${n}"${cur(n)}>${i}${l}</button>`).join("")}</div></nav>
+<nav class="tabbar" aria-label="Bereiche"><div class="tabbar-inner">${tabs.map(tab).join("")}</div></nav>
 </div>`;
   }
+  var FOCUS_KEYS = ["id", "day", "route", "sub", "tag", "section", "mode", "period", "view", "filter"];
   function focusKey(el) {
     if (!el?.dataset?.action) return null;
     const d = el.dataset;
-    return `[data-action="${d.action}"]${d.id ? `[data-id="${d.id}"]` : ""}${d.day ? `[data-day="${d.day}"]` : ""}${d.route ? `[data-route="${d.route}"]` : ""}`;
+    return `[data-action="${d.action}"]${FOCUS_KEYS.map((k) => d[k] ? `[data-${k}="${d[k]}"]` : "").join("")}`;
   }
   function render() {
     const key = root.contains(document.activeElement) ? focusKey(document.activeElement) : null;
@@ -5946,7 +6267,7 @@ ${bannerHtml()}
   }
   function renderLayer(focusSelector) {
     const sheet = app.ui.sheet;
-    const draw = { habit: habitForm, amount: amountSheet, note: noteSheet, sprint: sprintForm, ...data.sheets, ...garmin.sheets, ...kalorien.sheets, ...training.sheets };
+    const draw = { habit: habitForm, amount: amountSheet, note: noteSheet, sprint: sprintForm, plus: plusSheet, "plus-pick": pickSheet, ...data.sheets, ...garmin.sheets, ...kalorien.sheets, ...training.sheets };
     layer.innerHTML = sheet ? draw[sheet.kind](app, sheet) : "";
     document.body.style.overflow = sheet ? "hidden" : "";
     if (sheet && focusSelector) {
@@ -6000,11 +6321,11 @@ ${bannerHtml()}
   var kalorien = createKalorienController({ app, render, renderSheet: () => renderLayer(), openSheet, closeSheet, showSnack, online: Boolean(examples) });
   var data = createDataController({ app, apply, flushQuiet, go, render, openSheet, closeSheet, showSnack, kalorien });
   var garmin = createGarminController({ app, apply, render, showSnack, openSheet, renderSheet: () => renderLayer(), storage: browserStorage(), available: Boolean(examples) });
-  var training = createTrainingController({ app, root, apply, applyQuiet, flushQuiet, render, renderLayer, openSheet, closeSheet, showSnack });
+  var training = createTrainingController({ app, root, apply, applyQuiet, flushQuiet, go, render, renderLayer, openSheet, closeSheet, showSnack });
   function setValue(habit, day, value, verb, note, choice) {
     const entries = entriesOf(app.data, habit.id);
     const undo = { id: habit.id, day, prev: valueOn(entries, day), prevNote: noteOn(entries, day) };
-    const done = isDone(habit, value, targetOn(habit, day));
+    const done = isDone(habit, value, targetOn2(habit, day));
     showSnack(`${habit.name} ${verb}`, undo, done ? { id: habit.id, day } : null);
     apply((s) => {
       const next = setEntry(s, habit.id, day, value);
@@ -6051,7 +6372,7 @@ ${bannerHtml()}
     const habit = getHabit(app.data, id);
     if (!habit) return;
     const done = doneOn(habit, entriesOf(app.data, id), day);
-    setValue(habit, day, done ? 0 : targetOn(habit, day), done ? "zurückgenommen" : "abgehakt");
+    setValue(habit, day, done ? 0 : targetOn2(habit, day), done ? "zurückgenommen" : "abgehakt");
   }
   function openAmount(id, day) {
     const habit = getHabit(app.data, id);
@@ -6099,7 +6420,7 @@ ${bannerHtml()}
     render();
   }
   var actions = {
-    go: (el) => go({ name: el.dataset.route }),
+    go: (el) => go({ name: el.dataset.route, sub: el.dataset.sub ?? "" }),
     open: (el) => go({ name: "gewohnheit", id: el.dataset.id }),
     toggle: (el) => toggle(el.dataset.id, el.dataset.day),
     amount: (el) => openAmount(el.dataset.id, el.dataset.day),
@@ -6162,6 +6483,34 @@ ${bannerHtml()}
       app.ui.pickMode = el.dataset.mode;
       app.ui.pickMonth = app.ui.day;
       render();
+    },
+    // Plus: ein Weg zum Eintragen. Es gilt der Tag, der gerade zu sehen ist, sonst heute.
+    plus: () => openSheet({ kind: "plus", day: app.route.name === "heute" ? app.ui.day : app.route.name === "essen" ? app.kcal.day : app.today }, '[data-action="plus-food"]'),
+    "plus-food": (el) => plusFood(null, el.dataset.day),
+    "plus-scan": () => plusFood("kcal-scan"),
+    "plus-kcal": () => plusFood("kcal-quick"),
+    "plus-train": () => {
+      closeSheet();
+      go({ name: "training", sub: "plaene" });
+    },
+    "essen-day": (el) => {
+      if (!isDay(el.dataset.day)) return;
+      app.kcal.day = el.dataset.day;
+      app.kcal.view = "tag";
+      go({ name: "essen" });
+    },
+    "plus-habit": () => openSheet({ kind: "plus-pick", mode: "eintrag", day: app.ui.sheet?.day ?? app.today }),
+    "plus-note": () => openSheet({ kind: "plus-pick", mode: "notiz", day: app.ui.sheet?.day ?? app.today }),
+    "plus-pick": (el) => {
+      const { mode, day } = app.ui.sheet;
+      const habit = getHabit(app.data, el.dataset.id);
+      if (!habit) return;
+      if (mode === "notiz") openNote(habit.id, day);
+      else if (habit.type === "amount") openAmount(habit.id, day);
+      else {
+        toggle(habit.id, day);
+        renderLayer(`[data-action="plus-pick"][data-id="${habit.id}"]`);
+      }
     },
     "dash-period": (el) => {
       app.ui.dashPeriod = el.dataset.period;
@@ -6253,7 +6602,7 @@ ${bannerHtml()}
       const sheet = app.ui.sheet;
       const habit = getHabit(app.data, sheet.habitId);
       closeSheet();
-      setValue(habit, sheet.day, targetOn(habit, sheet.day), "abgehakt", sheet.note);
+      setValue(habit, sheet.day, targetOn2(habit, sheet.day), "abgehakt", sheet.note);
     },
     pause: () => {
       const habit = getHabit(app.data, app.ui.sheet.editId);
@@ -6306,6 +6655,13 @@ ${bannerHtml()}
       render();
     }
   };
+  function plusFood(then, wanted) {
+    const day = isDay(wanted) ? wanted : app.ui.sheet?.day ?? app.today;
+    app.kcal.day = day;
+    app.kcal.view = "tag";
+    actions["kcal-add"]({ dataset: { time: "" } });
+    if (then) actions[then]({ dataset: {} });
+  }
   document.addEventListener("click", (event) => {
     const el = event.target.closest("[data-action]");
     if (!el || el.disabled) return;

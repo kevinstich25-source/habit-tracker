@@ -20,7 +20,7 @@
   --display: 'Space Grotesk', Inter, system-ui, sans-serif;
   --text: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
-[data-theme='dark'] {
+html[data-theme='dark'] {
   --bg: #0E1012; --surface: #1D2227; --line: #333A41; --line-strong: #353C43;
   --ink: #ECEFF2; --ink-2: #A3ACB6; --accent: #5BBFAD; --on-accent: #0E1513;
   --tint: #1E3530; --partial: #2F6F63; --ctl: #7C8691; --empty: #67717C; --future: #1D2226;
@@ -632,8 +632,7 @@ a { color: var(--accent); }
 .knav button { min-width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 12px; color: var(--ink); border: 1px solid var(--ctl); background: var(--surface); }
 .knav .ktoday { padding: 0 12px; font-size: 14px; font-weight: 600; }
 .kview .head-row { align-items: center; }
-.krowbtns { display: grid; grid-template-columns: 1.4fr 1fr; gap: 8px; }
-.krowbtns .primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.primary.ico { display: flex; align-items: center; justify-content: center; gap: 8px; }
 
 .ksum { padding: 16px; gap: 12px; }
 .ksum > * + * { border-top: 0; }
@@ -740,6 +739,65 @@ a { color: var(--accent); }
 .kchip b { font-size: 14px; line-height: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kchip small { font-size: 12px; line-height: 16px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 350px) { .kchiprow { grid-template-columns: 1fr; } }
+
+/* Neue Struktur: Leiste mit Plus in der Mitte, Unterseiten, Heute als Tagesübersicht, Einstellungen mit Zeilen. */
+
+/* ---------- Leiste ---------- */
+.plusslot { flex: 1; display: flex; justify-content: center; min-width: 0; }
+.plusbtn { width: 56px; height: 56px; margin-top: -18px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: flex; align-items: center; justify-content: center; box-shadow: var(--shadow); border: 3px solid var(--surface); flex: none; }
+.topplus { display: none; }
+@media (min-width: 960px) {
+  .topplus { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px; margin-left: 12px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 600; }
+}
+
+/* ---------- Unterseiten eines Bereichs ---------- */
+.subtabs { display: flex; gap: 4px; margin: 0 4px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.subtabs::-webkit-scrollbar { display: none; }
+.subtabs button { flex: 1 1 auto; min-height: 44px; padding: 0 4px; font-size: 14px; font-weight: 500; color: var(--ink-2); border-bottom: 2px solid transparent; margin-bottom: -1px; text-align: center; white-space: nowrap; }
+.subtabs button[aria-pressed='true'] { font-weight: 600; color: var(--ink); border-bottom-color: var(--accent); }
+.seg.slim button { min-height: 36px; font-size: 14px; }
+.vsub { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 8px; min-height: 44px; }
+
+/* ---------- Kennzahl als Knopf ---------- */
+button.kcard { text-align: left; align-items: stretch; }
+.kcard > span { display: block; }
+.kcard > .kvalue { display: flex; }
+
+/* ---------- Heute ---------- */
+.htiles { display: grid; gap: 8px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.htiles.n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.htile { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 0; text-align: left; }
+.htile b { font-family: var(--display); font-size: 22px; line-height: 28px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.htile span, .htile small { font-size: 12px; line-height: 16px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.htile span { font-weight: 600; }
+.badge { display: inline-block; align-self: flex-start; margin-top: 2px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); font-size: 11px; line-height: 16px; font-weight: 600; color: var(--ink-2); }
+.fcard, .wcard { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.fcard .kbig b, .wcard .kbig b { font-size: 30px; line-height: 36px; }
+.wcard .kbig b small { font-family: var(--text); font-size: 15px; font-weight: 500; color: var(--ink-2); }
+.fcard .secondary { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.session .when { white-space: nowrap; }
+.src { font-style: normal; margin-left: 8px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); font-size: 11px; line-height: 16px; font-weight: 600; color: var(--ink-2); display: inline-block; vertical-align: 1px; }
+
+/* ---------- Plus-Blatt und Zeilen ---------- */
+.prow2, .srow, .sprow { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 10px 16px; text-align: left; }
+.prow2 + .prow2, .srow + .srow, .sprow + .sprow { border-top: 1px solid var(--line); }
+.prow2 > svg, .srow > svg, .sprow > svg { flex: none; color: var(--ink-2); }
+.pico { flex: none; width: 36px; height: 36px; border-radius: 10px; background: var(--tint); color: var(--accent); display: flex; align-items: center; justify-content: center; }
+.ptext, .sptext { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ptext b, .sptext b { font-size: 16px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
+.ptext span, .sptext > span { font-size: 13px; line-height: 18px; color: var(--ink-2); }
+.sptext .track { margin-top: 6px; display: block; }
+.sptext .track span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.pscroll { max-height: 46vh; overflow-y: auto; }
+.srow > span:first-child { flex: 1; min-width: 50%; font-size: 16px; line-height: 22px; overflow-wrap: anywhere; }
+.sstat { flex: 0 1 auto; max-width: 55%; font-size: 14px; line-height: 20px; color: var(--ink-2); text-align: right; overflow-wrap: anywhere; }
+.backbtn { display: inline-flex; align-items: center; gap: 2px; min-height: 44px; margin-left: -8px; padding: 0 8px 0 0; font-size: 15px; font-weight: 600; color: var(--accent); align-self: flex-start; }
+
+@media (max-width: 350px) {
+  .htile b { font-size: 18px; line-height: 24px; }
+  .subtabs button { padding: 0 2px; font-size: 13px; }
+  .sstat { font-size: 13px; }
+}
 
 /* Kleine Helfer für Abstände und Ausrichtung. Sie stehen zuletzt und setzen sich durch (wie früher die Angaben
    direkt am Element), damit ein Baustein an einer einzelnen Stelle abweichen kann, ohne eine eigene Regel zu brauchen. */

@@ -2608,6 +2608,16 @@ Schnittlauch|salat|P|30|0.7|1.6|3.6|4|kräuter`
       return `<div class="khour${mine.length ? " filled" : ""}"><p class="khlabel num" aria-hidden="true">${hh}</p><div class="khbody">${body}</div>${select ? "" : `<button class="khadd" data-action="kcal-add" data-time="${hh}:00" aria-label="Um ${h} Uhr eintragen">${icon.plus(18)}</button>`}</div>`;
     }).join("")}</div>`;
   }
+  var FAVOURITES_SHOWN = 8;
+  function favourites(diary) {
+    const list3 = listFoods(diary, "favoriten").sort((a, b) => b.usedAt - a.usedAt);
+    if (!list3.length) return "";
+    const chips = list3.slice(0, FAVOURITES_SHOWN).map((f) => {
+      const q = usualQuantity(f);
+      return `<button class="kchip" data-action="kcal-fav-add" data-id="${esc(f.id)}" aria-label="${esc(f.name)} mit ${esc(quantityText(q, f.measure))} eintragen">${icon.plus(16)}<span><b>${esc(f.name)}</b><small class="num">${kcal(nutrientsFor(f, q).kcal)} kcal · ${esc(q.portion ? `${num(q.count)} × ${q.portion.name}` : quantityText(q, f.measure))}</small></span></button>`;
+    }).join("");
+    return `<div class="stack"><h2 class="label">Favoriten</h2><div class="kchiprow">${chips}</div><p class="hint u-inset">Ein Tipp trägt die zuletzt benutzte Menge ein.${list3.length > FAVOURITES_SHOWN ? ` Alle ${list3.length} Favoriten stehen unter „Eintragen“.` : ""}</p></div>`;
+  }
   function selectBar(k) {
     const n = k.select.ids.length;
     return `<div class="kselbar" role="region" aria-label="Auswahl"><p><b>${n}</b> ausgewählt</p><div><button class="textbtn" data-action="kcal-select-cancel">Abbrechen</button>
@@ -2625,6 +2635,7 @@ Schnittlauch|salat|P|30|0.7|1.6|3.6|4|kräuter`
 ${k.note ? `<p class="hint u-inset" role="status">${esc(k.note)}</p>` : ""}
 ${summary(diary, day, app2.today)}
 <div class="krowbtns"><button class="primary" data-action="kcal-add" data-time="">${icon.plus()}Eintragen</button><button class="secondary" data-action="kcal-target">Ziele</button></div>
+${k.select ? "" : favourites(diary)}
 ${timeline(diary, day, k.select?.where === "tag" ? k.select : null)}
 <p class="hint u-inset">${HOLD_HINT}</p>
 </div>${k.select?.where === "tag" ? selectBar(k) : ""}</div>`;
@@ -4230,7 +4241,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     const r = k.results;
     if (!r) return "";
     const known2 = r.foods.length ? `<div class="stack"><h2 class="label">Schon bekannt</h2><div class="card kfoods">${r.foods.map((f) => foodRow(f, null)).join("")}</div></div>` : "";
-    const free = r.items.length ? `<div class="stack"><h2 class="label">Ohne Strichcode</h2><div class="card kfoods">${r.items.map((i) => `<div class="kfood"><button class="kfmain" data-action="kcal-catalogue" data-code="${esc(i.code)}"><span class="kname"><b>${esc(i.name)}</b><span>${esc(i.group)} · ${kcal(i.nutrition.kcal)} kcal je 100 g · Richtwert</span></span></button></div>`).join("")}</div></div>` : "";
+    const free = r.items.length ? `<div class="stack"><h2 class="label">Ohne Strichcode</h2><div class="card kfoods">${r.items.map((i) => `<div class="kfood"><button class="kstar" data-action="kcal-star-catalogue" data-code="${esc(i.code)}" aria-pressed="false" aria-label="Zu den Favoriten: ${esc(i.name)}">${icon.star(20)}</button><button class="kfmain" data-action="kcal-catalogue" data-code="${esc(i.code)}"><span class="kname"><b>${esc(i.name)}</b><span>${esc(i.group)} · ${kcal(i.nutrition.kcal)} kcal je 100 g · Richtwert</span></span></button></div>`).join("")}</div></div>` : "";
     let db = "";
     if (!k.online) db = '<p class="hint u-inset">Die Produktdatenbank lässt sich in dieser Fassung nicht abfragen. In der installierten App geht es.</p>';
     else if (r.db === null) db = `<button class="secondary" data-action="kcal-search-db">In der Produktdatenbank suchen</button>`;
@@ -4244,7 +4255,7 @@ ${end ? `<div class="summary"><b>${shortDate(start)} bis ${shortDate(end)}</b><s
     const k = app2.kcal;
     const select = k.select?.where === "liste" ? k.select : null;
     const foods = listFoods(k.store.diary, k.list);
-    const empty = { favoriten: "Noch keine Favoriten. Tipp bei einem Lebensmittel auf den Stern.", zuletzt: "Noch nichts eingetragen.", eigene: "Noch keine eigenen Lebensmittel." }[k.list];
+    const empty = { favoriten: "Noch keine Favoriten. Tipp bei einem Lebensmittel auf den Stern: in den Listen, in der Suche oder in der Mengenwahl.", zuletzt: "Noch nichts eingetragen.", eigene: "Noch keine eigenen Lebensmittel." }[k.list];
     const list3 = k.results ? results(k) : `<div class="seg" role="group" aria-label="Liste">${Object.entries(FOOD_LISTS).map(([key, text3]) => `<button data-action="kcal-list" data-list="${key}" aria-pressed="${k.list === key}">${text3}</button>`).join("")}</div>
 ${foods.length ? `<div class="card kfoods">${foods.map((f) => foodRow(f, select)).join("")}</div><p class="hint u-inset">Plus trägt die zuletzt benutzte Menge ein, der Name öffnet die Mengenwahl. ${HOLD_HINT}</p>` : `<p class="hint u-inset">${empty}</p>`}`;
     const body = `<div class="ktimeline-pick"><label for="kc-time">Uhrzeit</label><input class="input" id="kc-time" type="time" data-k="time" value="${esc(sheet.time)}"><p class="hint">${shortDate(sheet.day)}</p></div>
@@ -4269,7 +4280,7 @@ ${list3}`;
     const units = f.measure === "Portion" ? '<option value="">Portion</option>' : `<option value=""${sheet.unit === "" ? " selected" : ""}>${f.measure}</option>${f.portions.map((p, i) => `<option value="${i}"${String(sheet.unit) === String(i) ? " selected" : ""}>${esc(p.name)} (${num(p.size)} ${f.measure})</option>`).join("")}`;
     const edit = Boolean(sheet.entryId);
     return `<div class="layer" data-action="backdrop"><form class="sheet" data-form="kcal-amount" role="dialog" aria-modal="true" aria-labelledby="kc-am-title" novalidate><div class="grab" aria-hidden="true"></div>
-<div class="sheet-head"><h1 id="kc-am-title">${esc(f.name)}</h1><p class="hint">${f.brand ? `${esc(f.brand)} · ` : ""}${f.values.kcal === null ? "Kalorien unbekannt" : `${kcal(f.values.kcal)} kcal`} ${per}</p></div>
+<div class="sheet-head khead"><div class="khead-row"><h1 id="kc-am-title">${esc(f.name)}</h1>${edit ? "" : `<button type="button" class="kstar${f.favourite ? " on" : ""}" data-action="kcal-amount-star" aria-pressed="${f.favourite === true}" aria-label="${f.favourite ? "Aus den Favoriten nehmen" : "Als Favorit merken"}">${icon.star(22)}</button>`}</div><p class="hint">${f.brand ? `${esc(f.brand)} · ` : ""}${f.values.kcal === null ? "Kalorien unbekannt" : `${kcal(f.values.kcal)} kcal`} ${per}</p></div>
 <div class="kamount"><div class="field"><label for="kc-count">Menge</label><input class="input" id="kc-count" inputmode="decimal" autocomplete="off" data-k="count" value="${esc(sheet.count)}"></div>
 <div class="field"><label for="kc-unit">Einheit</label><select class="input" id="kc-unit" data-k="unit">${units}</select></div></div>
 <div class="field"><label for="kc-atime">Uhrzeit</label><input class="input" id="kc-atime" type="time" data-k="time" value="${esc(sheet.time)}"></div>
@@ -4772,6 +4783,29 @@ ${sheet.error ? `<p class="error" role="alert">${esc(sheet.error)}</p>` : ""}
       "kcal-star": (el) => {
         const food = k.store.food(el.dataset.id);
         if (food) k.store.putFood({ ...food, favourite: !food.favourite });
+      },
+      // Stern in der Mengenwahl: Das Lebensmittel wird gemerkt, auch wenn es noch nie eingetragen wurde.
+      "kcal-amount-star": () => {
+        const sheet = sheetOf("kcal-amount");
+        if (!sheet) return;
+        sheet.food = { ...k.store.food(sheet.food.id) ?? sheet.food, favourite: !sheet.food.favourite };
+        k.store.putFood(sheet.food);
+        showSnack2(sheet.food.favourite ? "Als Favorit gemerkt" : "Aus den Favoriten genommen");
+      },
+      "kcal-star-catalogue": (el) => {
+        const item = CATALOGUE.find((i) => i.code === el.dataset.code);
+        if (!item) return;
+        k.store.putFood({ ...k.store.food(item.code) ?? catalogueFood(item), favourite: true });
+        showSnack2(`${item.name} als Favorit gemerkt`);
+        if (k.results) search();
+      },
+      // Favorit auf dem Tag: sofort eintragen, zur jetzigen Uhrzeit (an anderen Tagen mittags).
+      "kcal-fav-add": (el) => {
+        const food = k.store.food(el.dataset.id);
+        if (!food) return;
+        const quantity = usualQuantity(food);
+        const entry = k.store.log(food, quantity, k.day, proposedTime(k.day, /* @__PURE__ */ new Date()));
+        undoable(`${food.name} eingetragen: ${quantityText(quantity, food.measure)}`, () => k.store.removeEntries([entry]));
       },
       "kcal-quick-add": (el) => {
         const food = k.store.food(el.dataset.id);

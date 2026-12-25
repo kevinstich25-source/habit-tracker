@@ -729,6 +729,18 @@ a { color: var(--accent); }
   .kquick .secondary { font-size: 13px; }
 }
 
+/* Favoriten: Stern in der Mengenwahl, Schnellwahl auf dem Tag */
+.khead-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.khead-row h1 { min-width: 0; }
+.khead-row .kstar { margin-top: -6px; }
+.kchiprow { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.kchip { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 8px 12px; border-radius: 14px; border: 1px solid var(--ctl); background: var(--surface); text-align: left; min-width: 0; }
+.kchip svg { flex: none; color: var(--accent); }
+.kchip span { min-width: 0; display: flex; flex-direction: column; }
+.kchip b { font-size: 14px; line-height: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kchip small { font-size: 12px; line-height: 16px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 350px) { .kchiprow { grid-template-columns: 1fr; } }
+
 /* Kleine Helfer für Abstände und Ausrichtung. Sie stehen zuletzt und setzen sich durch (wie früher die Angaben
    direkt am Element), damit ein Baustein an einer einzelnen Stelle abweichen kann, ohne eine eigene Regel zu brauchen. */
 .u-inset { padding: 0 8px !important; }
